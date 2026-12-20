@@ -47,6 +47,22 @@ SkyPicker::Row(1, "Speed", "speed", 0.25, 0, 3, "slider");
 SkyPicker::Row(2, "Horizon fog", "horizonblend", 0.05, 0, 1, "slider");
 SkyPicker::Row(2, "Resolution", "skyquality", 25, 25, 100, "slider");
 
+// key, the unit a typed value is in (100: percent, so 100 means 1), and the line's explanation
+function SkyPicker::About(%key, %unit, %help) {
+	for (%i = 0; %i < $SkyPicker::Rows; %i++)
+		if ($SkyPicker::Get[%i] == %key) {
+			$SkyPicker::Unit[%i] = %unit;
+			$SkyPicker::Help[%i] = %help;
+		}
+}
+SkyPicker::About("current", 1, "Picks a sky by its number; < and > step through them.");
+SkyPicker::About("enabled", 1, "Switches the custom skies on or off; off is the map's own sky.");
+SkyPicker::About("autocycle", 1, "Moves to the next sky every so many seconds; 0 never.");
+SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on this PC.");
+SkyPicker::About("speed", 100, "How fast the skies move; 0 holds them still.");
+SkyPicker::About("horizonblend", 100, "Blends the sky into the map's fog at the horizon.");
+SkyPicker::About("skyquality", 1, "Sky resolution, percent of the screen's; lower is faster.");
+
 function SkyPicker::Text(%i) {
 	%v = MarmaladeSkies::Get($SkyPicker::Get[%i]);
 	if (%i == 0) {
@@ -95,10 +111,12 @@ function SkyPicker::Move(%by) {
 		$SkyPicker::Line = 0;
 	if ($SkyPicker::Window)
 		SkyPicker::ShowTab($SkyPicker::RowTab[$SkyPicker::Line]); // moving past a tab's last line opens the next
+	$SkyPicker::Fresh = false;
 	SkyPicker::Draw();
 }
 
 function SkyPicker::Change(%by) {
+	$SkyPicker::Fresh = false;
 	%i = $SkyPicker::Line;
 	if (%i == 0) {
 		SkyPicker::Step(%by);
@@ -137,7 +155,7 @@ function SkyPicker::Set(%i, %v) {
 // ---- the window (t1-script-libs) ----
 
 $SkyPicker::WinW = 580;
-$SkyPicker::WinH = 200;
+$SkyPicker::WinH = 212;
 
 // One row of controls per line, made once; a tab shows its own lines.
 function SkyPicker::MakeWindow() {
@@ -184,6 +202,11 @@ function SkyPicker::MakeWindow() {
 			HudButton::onClick(%b, "SkyPicker::Flip", %i);
 		}
 		else {
+			// the stock slider art draws its + end on black and its - end clear: a black track under it matches them
+			%back = newObject("SkyPickerSB" @ %i, FearGui::FGControl, 190, %y, 250, 17);
+			HudKit::addChild("SkyPickerWin", "SkyPickerSB" @ %i);
+			%back.opaque = "True";
+			%back.fillColor = "0 0 0";
 			%s = newObject("SkyPickerS" @ %i, FearGui::FGSlider, 190, %y, 250, 17);
 			HudKit::addChild("SkyPickerWin", "SkyPickerS" @ %i);
 			%s.minVal = "0";
@@ -195,8 +218,10 @@ function SkyPicker::MakeWindow() {
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 456, %y, %w - 476, 18);
 		}
 	}
-	%hint = Obj::named("SkyPickerHint", "HudLabel", %p, 24, $SkyPicker::WinH - 32, %w - 48, 16);
-	HudLabel::setText(%hint, "<f0>arrow keys work too       alt k closes and saves");
+	// One line at the bottom: the keys when the window opens or a tab is clicked, then what the selected
+	// line does, and a number while one is typed. Typed digits come through the menu's key map, not a text
+	// box: a focused text box keeps every key, the game's too, and only Esc gives them back.
+	Obj::named("SkyPickerHint", "HudLabel", %p, 24, $SkyPicker::WinH - 32, %w - 48, 18);
 	SkyPicker::ShowTab(0);
 }
 
@@ -216,10 +241,12 @@ function SkyPicker::RowControls(%i) {
 		return "SkyPickerL" @ %i @ " SkyPickerV" @ %i @ " SkyPickerPrev" @ %i @ " SkyPickerPrev" @ %i @ "T SkyPickerNext" @ %i @ " SkyPickerNext" @ %i @ "T";
 	if (%kind == "toggle")
 		return "SkyPickerL" @ %i @ " SkyPickerBox" @ %i @ " SkyPickerBox" @ %i @ "T";
-	return "SkyPickerL" @ %i @ " SkyPickerS" @ %i @ " SkyPickerV" @ %i;
+	return "SkyPickerL" @ %i @ " SkyPickerSB" @ %i @ " SkyPickerS" @ %i @ " SkyPickerV" @ %i;
 }
 
 function SkyPicker::ShowTab(%t) {
+	if (%t != $SkyPicker::CurTab)
+		$SkyPicker::Fresh = true;
 	$SkyPicker::CurTab = %t;
 	%first = -1;
 	for (%i = 0; %i < $SkyPicker::Rows; %i++) {
@@ -258,6 +285,53 @@ function SkyPicker::DrawWindow() {
 		if ($SkyPicker::RowTab[%i] == $SkyPicker::CurTab)
 			SkyPicker::DrawRow(%i);
 	}
+	SkyPicker::DrawHint();
+}
+
+// Typed numbers (the menu's key map): Enter sends one, in the units the selected line shows, to that line.
+function SkyPicker::Key(%c) {
+	$SkyPicker::Fresh = false;
+	if (String::len($SkyPicker::Entry) < 8)
+		$SkyPicker::Entry = $SkyPicker::Entry @ %c;
+	SkyPicker::DrawHint();
+}
+function SkyPicker::Back() {
+	%n = String::len($SkyPicker::Entry);
+	if (%n > 0)
+		$SkyPicker::Entry = String::getSubStr($SkyPicker::Entry, 0, %n - 1);
+	SkyPicker::DrawHint();
+}
+function SkyPicker::DrawHint() {
+	if (!$SkyPicker::Window)
+		return;
+	%text = "<f1>" @ $SkyPicker::Help[$SkyPicker::Line];
+	if ($SkyPicker::Fresh)
+		%text = "<f0>arrows or mouse    type a number, Enter    alt k closes";
+	if (String::len($SkyPicker::Entry) > 0)
+		%text = "<f2>" @ $SkyPicker::Entry @ "_     <f0>Enter sets it";
+	Control::setValue("SkyPickerHint", %text);
+}
+function SkyPicker::Enter() {
+	%text = $SkyPicker::Entry;
+	$SkyPicker::Entry = "";
+	SkyPicker::DrawHint();
+	if (String::len(%text) == 0 || !$SkyPicker::KeysPushed || $MarmaladeSkies::Loaded != "True")
+		return;
+	%i = $SkyPicker::Line;
+	%v = %text / $SkyPicker::Unit[%i];
+	if ($SkyPicker::Kind[%i] == "sky") {
+		if (%v >= 1 && %v <= MarmaladeSkies::Get("count"))
+			MarmaladeSkies::SetShader(floor(%v));
+		SkyPicker::Draw();
+		return;
+	}
+	if ($SkyPicker::Kind[%i] == "toggle") {
+		if (%v != 0)
+			%v = 1;
+	}
+	SkyPicker::Set(%i, %v);
+	if ($SkyPicker::Kind[%i] == "slider")
+		SkyPicker::PlaceSlider(%i);
 }
 
 function SkyPicker::DrawRow(%i) {
@@ -289,6 +363,7 @@ function SkyPicker::PlaceSlider(%i) {
 
 // A slider moved: its 0 to 1 position, to the line's steps.
 function SkyPicker::Slide(%i) {
+	$SkyPicker::Fresh = false;
 	%min = $SkyPicker::Min[%i];
 	%step = $SkyPicker::Step[%i];
 	%v = %min + floor(Control::getValue("SkyPickerS" @ %i) * ($SkyPicker::Max[%i] - %min) / %step + 0.5) * %step;
@@ -300,6 +375,7 @@ function SkyPicker::Slide(%i) {
 }
 
 function SkyPicker::Flip(%i) {
+	$SkyPicker::Fresh = false;
 	$SkyPicker::Line = %i;
 	SkyPicker::Set(%i, 1 - MarmaladeSkies::Get($SkyPicker::Get[%i]));
 }
@@ -345,6 +421,7 @@ function SkyPicker::Open() {
 	if ($SkyPicker::Window) {
 		HudPanel::expand($SkyPicker::Panel);
 		HudPanel::show($SkyPicker::Panel);
+		$SkyPicker::Fresh = true; // the keys first
 		SkyPicker::ShowTab($SkyPicker::RowTab[$SkyPicker::Line]);
 		cursorOn(MainWindow);
 	// A new slider's track length is only known once it has been drawn (FGSlider::onPreRender sets it; onAdd
@@ -360,6 +437,7 @@ function SkyPicker::Close() {
 	if (!$SkyPicker::KeysPushed)
 		return;
 	$SkyPicker::KeysPushed = false;
+	$SkyPicker::Entry = "";
 	popActionMap("skypicker.sae");
 	Schedule::Cancel("SkyPicker::Loop();");
 	if ($SkyPicker::Window) {
@@ -382,6 +460,7 @@ function SkyPicker::Toggle() {
 
 // For the bind entries and the window's arrows: steps through skies and keeps the picker's text in step if it is open.
 function SkyPicker::Step(%by) {
+	$SkyPicker::Fresh = false;
 	if ($MarmaladeSkies::Loaded != "True")
 		return;
 	if (%by > 0)
@@ -438,6 +517,17 @@ function SkyPicker::Init() {
 	bindCommand(keyboard0, make, "down", TO, "SkyPicker::Move(1);");
 	bindCommand(keyboard0, make, "left", TO, "SkyPicker::Change(-1);");
 	bindCommand(keyboard0, make, "right", TO, "SkyPicker::Change(1);");
+	for (%d = 0; %d < 10; %d++) {
+		bindCommand(keyboard0, make, %d, TO, "SkyPicker::Key(" @ %d @ ");");
+		bindCommand(keyboard0, make, "numpad" @ %d, TO, "SkyPicker::Key(" @ %d @ ");");
+	}
+	bindCommand(keyboard0, make, "period", TO, "SkyPicker::Key(\".\");");
+	bindCommand(keyboard0, make, "decimal", TO, "SkyPicker::Key(\".\");");
+	bindCommand(keyboard0, make, "-", TO, "SkyPicker::Key(\"-\");");
+	bindCommand(keyboard0, make, "numpad-", TO, "SkyPicker::Key(\"-\");");
+	bindCommand(keyboard0, make, "backspace", TO, "SkyPicker::Back();");
+	bindCommand(keyboard0, make, "enter", TO, "SkyPicker::Enter();");
+	bindCommand(keyboard0, make, "numpadenter", TO, "SkyPicker::Enter();");
 	Event::Attach(eventConnected, SkyPicker::onConnected);
 	Event::Attach(eventLeaveServer, SkyPicker::onLeaveServer);
 }
