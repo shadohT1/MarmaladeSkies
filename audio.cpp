@@ -767,7 +767,7 @@ void AudioCapture::updateSnapshot(double dt, float gain, float speed, AudioSnaps
 	if (!isfinite(dt) || dt < 0.0) dt = 0.0;
 	if (dt > 0.1) dt = 0.1;
 	const float fdt = (float)dt;
-	gain = clampf(isfinite(gain) ? gain : 1.0f, 0.05f, 10.0f);
+	gain = clampf(isfinite(gain) ? gain : 1.0f, 0.0f, 10.0f); // 0: the music moves nothing
 	speed = isfinite(speed) ? fmaxf(speed, 0.0f) : 1.0f;
 
 	EnterCriticalSection(&lock_);
@@ -776,7 +776,7 @@ void AudioCapture::updateSnapshot(double dt, float gain, float speed, AudioSnaps
 	const bool reset = generation_ != lastGeneration_ || (stale && !lastStale_);
 	if (reset) resetRenderHistory();
 	if (!stale && (reset || analysisSeq_ != lastAnalysisSeq_)) cached_ = latest_;
-	const float newKick = stale ? 0.0f : pendingBeat_;
+	const float newKick = stale || gain <= 0.0f ? 0.0f : pendingBeat_;
 	pendingBeat_ = 0.0f;
 	lastGeneration_ = generation_;
 	lastAnalysisSeq_ = analysisSeq_;

@@ -60,6 +60,21 @@ static void checkHistory(AudioCapture& audio) {
 	assert(!s.beat && !s.bass && !s.energy && s.tex[1][0] == 128);
 }
 
+// Music reaction 0: a loud beat moves nothing; the clocks keep their base pace.
+static void checkNoReaction(AudioCapture& audio) {
+	AudioSnapshot s = {};
+	float block[1024];
+	audio.resetCaptureHistory(48000);
+	audio.updateSnapshot(0.05, 0, 1, s);
+	const float clock = s.bassTime;
+	for (int i = 0; i < 1024; ++i) block[i] = 0.9f * sinf(i * 0.0122718463f);
+	audio.pushMonoSamples(block, 1024);
+	audio.updateSnapshot(0.05, 0, 1, s);
+	printf("gain 0: bass %.4f energy %.4f beat %.4f fft %d wave %d\n", s.bass, s.energy, s.beat, s.tex[0][2], s.tex[1][100]);
+	assert(!s.beat && !s.bass && !s.energy && s.tex[0][2] == 0 && s.tex[1][100] == 128);
+	assert(fabsf(s.bassTime - clock - 0.05f * 0.28f) < 1e-4f);
+}
+
 static DWORD WINAPI stalledWorker(void* release) {
 	return WaitForSingleObject((HANDLE)release, 10000);
 }
@@ -126,6 +141,7 @@ int main(int argc, char** argv) {
 	AudioCapture audio;
 	for (int fps : {20, 60, 300, 1000, 2500}) checkSignal(audio, fps);
 	checkHistory(audio);
+	checkNoReaction(audio);
 	checkShutdown(audio);
 	if (argc == 2 && !strcmp(argv[1], "--device")) checkDevice(audio);
 	puts("Audio checks passed");

@@ -2129,7 +2129,7 @@ static const char* __cdecl cmdSetGain(void*, int, int argc, const char** argv) {
 	}
 	float g;
 	if (!parseFiniteFloat(argv[1], g)) return "False";
-	if (g < 0.05f) g = 0.05f;
+	if (g < 0.0f) g = 0.0f;
 	if (g > 10.0f) g = 10.0f;
 	gGain = g;
 	return "True";
@@ -2351,7 +2351,7 @@ static bool applyPrefEntries(const std::map<std::string, std::string>& rawEntrie
 
 	it = kv.find("gain");
 	if (it != kv.end() && parseFiniteFloat(it->second.c_str(), fv)) {
-		if (fv < 0.05f) fv = 0.05f;
+		if (fv < 0.0f) fv = 0.0f;
 		if (fv > 10.0f) fv = 10.0f;
 		gGain = fv;
 		anyApplied = true;
