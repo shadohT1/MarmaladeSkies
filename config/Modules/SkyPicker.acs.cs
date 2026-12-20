@@ -201,13 +201,15 @@ function SkyPicker::MakeWindow() {
 		Obj::named("SkyPickerL" @ %i, "HudLabel", %p, 24, %y, 160, 18);
 		%kind = $SkyPicker::Kind[%i];
 		if (%kind == "sky") {
+			// Before the buttons: setting a label's text widens it to the window, and a label made later lies
+			// over the > button and takes its clicks.
+			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 222, %y, %w - 276, 18);
 			%b = Obj::named("SkyPickerPrev" @ %i, "HudButton", %p, 190, %y - 3, 24, 22);
 			HudButton::setLabel(%b, "<");
 			HudButton::onClick(%b, "SkyPicker::Step", -1);
 			%b = Obj::named("SkyPickerNext" @ %i, "HudButton", %p, %w - 48, %y - 3, 24, 22);
 			HudButton::setLabel(%b, ">");
 			HudButton::onClick(%b, "SkyPicker::Step", 1);
-			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 222, %y, %w - 276, 18);
 		}
 		else if (%kind == "toggle") {
 			%b = Obj::named("SkyPickerBox" @ %i, "HudButton", %p, 190, %y - 3, %w - 214, 22);
@@ -225,7 +227,9 @@ function SkyPicker::MakeWindow() {
 			%s.maxVal = "1";
 			%s.numDiscreteValues = "0";
 			%s.consoleCommand = "SkyPicker::Slide(" @ %i @ ");";
-			%s.active = "True";
+			// Inactive: the game lets the arrow keys move keyboard focus between the active controls on screen,
+			// like Tab, and a control with the focus takes every key, so no key map, the menu's included, sees one.
+			%s.active = "False";
 			FGSlider::setDiscretePositions("SkyPickerS" @ %i, 0);
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 456, %y, %w - 476, 18);
 		}
