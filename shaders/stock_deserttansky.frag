@@ -1,0 +1,192 @@
+#version 120
+// stock_deserttansky.frag
+// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// HD sky inspired by Tribes' deserttansky (desertWorld, 6 maps): a dusty desert sky with no blue, grey-brown
+// overhead and pale sand at the horizon. Billows of tan cloud drift through the dust; a hidden sun lights
+// their tops warm and leaves their undersides brown, and the haze swallows them toward the horizon.
+// Original work for MarmaladeSkies; only the stock sky's palette and layout are borrowed.
+// Cloud engine from stock_aliensky_cloudyday: turned octaves that still loop, continuous density, detail
+// faded by step and pixel size, lighting from cloud depth.
+
+uniform float iTime;
+uniform float uAlpha;
+uniform vec3 uHazeColor;
+uniform float uHorizonBlend;
+varying vec3 vRay;
+
+const float PER = 128.0;     // noise repeats every PER cells, and the wind wraps by whole periods
+const float FREQ = 0.4;      // noise cells per km: the largest shapes are 2.5 km across
+const float BASE_KM = 2.4;   // cloud bottom and thickness, in km above the camera
+const float THICK_KM = 1.4;
+const float SIGMA = 12.0;    // extinction per km at full density: dusty cloud, a little softer than water cloud
+// A sun hidden in the dust, about 20 degrees up at game heading 346 (a camera at heading h faces
+// (-sin h, cos h)). It only shows as a broad brighter patch.
+const vec3 SUN = vec3(0.23, 0.91, 0.36);
+
+float hash3(vec3 c) {
+    vec3 p = fract(c * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3(vec3 x, float per) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 o = vec2(1.0, 0.0);
+    float a = hash3(mod(i, per)),          b = hash3(mod(i + o.xyy, per));
+    float c = hash3(mod(i + o.yxy, per)),  d = hash3(mod(i + o.xxy, per));
+    float e = hash3(mod(i + o.yyx, per)),  g = hash3(mod(i + o.xyx, per));
+    float h = hash3(mod(i + o.yxx, per)),  k = hash3(mod(i + o.xxx, per));
+    return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+}
+
+// Layered noise. Each finer layer is turned by the whole-number matrix [2 -1; 1 2] (27 degrees, sqrt 5
+// finer), so no two layers share a grid and nothing looks blocky. Whole numbers keep the loop: the wind's
+// wrap of (PER, -PER) becomes a whole number of periods in every layer. Layers smaller than about twice
+// lod (km) fade out smoothly; the weights only ever fall, so stopping early never changes the result.
+float layers(vec3 q, float lod, int count) {
+    float v = 0.0;
+    float amp = 0.5;
+    float cell = 1.0 / FREQ;
+    for (int k = 0; k < 6; k++) {
+        if (k >= count) break;
+        float w = (k < 2) ? 1.0 : smoothstep(1.5, 3.0, cell / lod);
+        if (w <= 0.0) break;
+        v += amp * w * (noise3(q, PER) - 0.5);
+        q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
+        amp *= 0.6;   // finer layers stay fairly strong: they are the detail seen from below
+        cell *= 0.44721;
+    }
+    return v;
+}
+
+// How much of the sky the cloud covers at p: billows in loose groups with dusty lanes between them.
+float coverAt(vec3 p) {
+    return 0.52 + (noise3(vec3(p.xy * 0.08, 3.0), 64.0) - 0.5) * 0.3;
+}
+
+// Signed cloud field at p: above 0 is cloud. count 2 gives the large shapes only.
+float field(vec3 p, vec3 wind, float lod, int count) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    // Fairly flat bases and rounded, heaped tops. At h = 0 and 1 the field is below 0 whatever the noise,
+    // so density reaches the layer's limits at zero: no hard surface for the steps to slice.
+    float prof = smoothstep(0.0, 0.2, h) * (1.0 - smoothstep(0.35, 1.0, h));
+    return layers(p * FREQ + wind, lod, count) + coverAt(p) - 0.5 - (1.0 - prof) * 0.8;
+}
+
+float density(vec3 p, vec3 wind, float lod, int count) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    // Steep but continuous: edges about 250 m deep. A little softer than aliensky: dust, not water.
+    return clamp(field(p, wind, lod, count) * 9.0, 0.0, 1.0);
+}
+
+// How deep inside the cloud p is, for lighting: keeps growing where the density above is already full,
+// so thick and thin parts light differently.
+float depthAt(vec3 p, vec3 wind, float lod, int count) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    return max(field(p, wind, lod, count) * 3.0, 0.0);
+}
+
+float hg(float mu, float g) {
+    float g2 = g * g;
+    return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * mu, 1.5);
+}
+
+void main() {
+    vec3 d = normalize(vRay);
+    // The view angle one pixel covers here: at a wide FOV the screen's corners cover up to 4x less than its
+    // centre, so they can show finer detail. Taken before any branch, where derivatives are valid.
+    float pix = max(length(fwidth(d)), 1e-4);
+    vec3 sun = normalize(SUN);
+    float mu = dot(d, sun);
+    float ep = max(d.z, 0.0);
+
+    // Dusty sky: grey-brown overhead, pale sand low, a broad soft brightening toward the hidden sun.
+    vec3 horizon = vec3(0.83, 0.76, 0.67);
+    vec3 zenith = vec3(0.50, 0.45, 0.39);
+    vec3 sky = mix(horizon, zenith, pow(ep, 0.6));
+    float glow = 0.35 * pow(max(mu, 0.0), 6.0) + 0.15 * pow(max(mu, 0.0), 2.0);
+    sky = mix(sky, vec3(0.95, 0.88, 0.76), clamp(glow, 0.0, 1.0));
+
+    vec3 col = sky;
+    float t0 = BASE_KM / max(d.z, 1e-4);
+    if (d.z > 0.015 && t0 < 70.0) {
+        // A slow diagonal drift. Both parts wrap at PER together: no jump.
+        float w = mod(iTime * 0.0025, PER);
+        vec3 wind = vec3(w, -w, 0.0);
+        float t1 = min((BASE_KM + THICK_KM) / d.z, t0 + 16.0);
+
+        // 1. Find where the cloud starts with long steps and the large shapes only. The margin covers
+        //    the most the finer layers can add, so no cloud is skipped.
+        const int COARSE = 40;
+        float dtC = max(0.08, (t1 - t0) / float(COARSE));
+        float t = t0;
+        float tHit = -1.0;
+        for (int i = 0; i < COARSE; i++) {
+            if (t > t1) break;
+            if (field(d * t, wind, 1.0, 2) > -0.21) { tHit = max(t - dtC, t0); break; }
+            t += dtC;
+        }
+
+        float T = 1.0;
+        vec3 light = vec3(0.0);
+        if (tHit >= 0.0) {
+            // 2. Step back one long step and march in with short steps: 20 m near, growing with distance
+            //    up to 80 m (the step depends on distance only, or seams appear). Detail is kept only where
+            //    it is larger than the step and the pixel. No per-pixel jitter: it shows as grain once the
+            //    view is scaled up.
+            float phase = mix(hg(mu, 0.4), hg(mu, -0.2), 0.3);
+            // Low contrast, all sand and brown: the dust scatters most of the light before it arrives.
+            vec3 sunCol = vec3(1.00, 0.86, 0.66) * 0.45; // sunlight through dust: warm and dimmed
+            vec3 ambTop = vec3(0.62, 0.56, 0.48);
+            vec3 ambBase = vec3(0.50, 0.44, 0.36);       // undersides lit by the sand below: brown
+            t = tHit;
+            for (int i = 0; i < 48; i++) {
+                if (t > t1) break;
+                float dt = clamp(t * 0.005, 0.02, 0.08);
+                float lod = max(dt, t * pix * 1.5);
+                vec3 p = d * t;
+                float den = density(p, wind, lod, 6);
+                if (den > 0.003) {
+                    // Sun: one close sample with detail (lumps shade each other), then one farther, large
+                    // shapes only.
+                    float od = depthAt(p + sun * 0.08, wind, lod, 6) * 0.16
+                             + depthAt(p + sun * 0.5, wind, 1.0, 2) * 0.7;
+                    float tau = od * SIGMA;
+                    float sunLight = exp(-tau) * phase + 0.6 * exp(-tau * 0.4) * mix(1.0, phase, 0.5)
+                                   + 0.3 * exp(-tau * 0.15);
+                    float h = (p.z - BASE_KM) / THICK_KM;
+                    // Light from the dusty sky above, through the cloud overhead: thin parts and tops glow,
+                    // the hollows between billows and thick parts stay brown.
+                    float up = depthAt(p + vec3(0.0, 0.0, 0.08), wind, lod, 6) * 0.16
+                             + depthAt(p + vec3(0.0, 0.0, 0.4), wind, 1.0, 2) * 0.5;
+                    vec3 skyLight = vec3(0.30, 0.27, 0.23) * exp(-up * SIGMA * 0.5);
+                    vec3 amb = mix(ambBase, ambTop * 0.6, smoothstep(0.0, 1.0, h)) + skyLight;
+                    vec3 lum = sunCol * sunLight + amb;
+                    float ext = exp(-den * SIGMA * dt);
+                    light += T * (1.0 - ext) * lum;
+                    T *= ext;
+                    if (T < 0.02) break;
+                }
+                t += dt;
+            }
+        }
+        float cover = 1.0 - T;
+        vec3 cloud = light / max(cover, 1e-3);
+        // Roll off bright parts by their brightest channel, so lit edges stay warm sand instead of going white.
+        float peak = max(cloud.r, max(cloud.g, cloud.b));
+        cloud *= (peak > 0.8) ? (0.8 + (peak - 0.8) / (1.0 + (peak - 0.8) * 4.0)) / peak : 1.0;
+        // Dust between the camera and the cloud: distant billows sink into the sky colour behind them.
+        float fade = exp(-t0 / 22.0);
+        cloud = mix(sky, cloud, fade);
+        col = mix(sky, cloud, cover);
+    }
+
+    // Horizon fog: the sand-coloured haze of the map.
+    float fog = exp(-ep * 10.0) * uHorizonBlend;
+    col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
+    gl_FragColor = vec4(col, uAlpha);
+}
