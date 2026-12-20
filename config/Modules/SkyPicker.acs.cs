@@ -4,7 +4,7 @@
 //   up, down      choose a line
 //   left, right   change it; the sky behind the menu changes as you go
 //
-// With t1-script-libs installed (https://github.com/tr1bes/t1-script-libs, std.hud) the menu is a
+// With t1-script-libs in config\libs (https://github.com/tr1bes/t1-script-libs, std.hud) the menu is a
 // window with tabs, and the mouse works too: click a tab, the arrows, a box or drag a slider.
 // Without it, it is a plain list worked by the keys above.
 //
@@ -276,6 +276,12 @@ function SkyPicker::DrawRow(%i) {
 }
 
 // Sliders are only placed here (opening, a tab, the keys), never by the redraw, so a drag is not fought.
+function SkyPicker::PlaceSliders() {
+	for (%i = 0; %i < $SkyPicker::Rows; %i++)
+		if ($SkyPicker::Kind[%i] == "slider")
+			SkyPicker::PlaceSlider(%i);
+}
+
 function SkyPicker::PlaceSlider(%i) {
 	%v = MarmaladeSkies::Get($SkyPicker::Get[%i]);
 	Control::setValue("SkyPickerS" @ %i, (%v - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]));
@@ -341,6 +347,9 @@ function SkyPicker::Open() {
 		HudPanel::show($SkyPicker::Panel);
 		SkyPicker::ShowTab($SkyPicker::RowTab[$SkyPicker::Line]);
 		cursorOn(MainWindow);
+	// A new slider's track length is only known once it has been drawn (FGSlider::onPreRender sets it; onAdd
+	// runs before the size is applied), so a value set before that sits at the left end: set them again.
+		schedule("SkyPicker::PlaceSliders();", 0.1);
 	}
 	else
 		Control::setVisible("SkyPicker::Hud", true);
@@ -405,8 +414,11 @@ function SkyPicker::Init() {
 		return;
 	$SkyPicker::Ready = true;
 	$SkyPicker::Line = 0;
-	// The window needs t1-script-libs (exec("libs\\lib.cs") in autoexec.cs); it is made on first open.
+	// The window needs t1-script-libs (the release zip has the parts it uses in config\libs); it is made
+	// on first open. The library loads itself here unless autoexec.cs already ran libs\lib.cs.
 	$SkyPicker::Window = false;
+	if (!isFunction("import") && isFile("config\\libs\\lib.cs"))
+		exec("libs\\lib.cs");
 	if (isFunction("import"))
 		$SkyPicker::Window = import("std.hud");
 	if (!$SkyPicker::Window) {
