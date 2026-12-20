@@ -1,6 +1,6 @@
 // SkyPicker: in-game menu for MarmaladeSkies. Needs a config with Core\Hud.cs (LastHope).
 //
-//   alt k         open or close (closing saves your settings)
+//   alt k         open or close (closing saves your settings); a key set in Options > binds replaces it
 //   up, down      choose a line
 //   left, right   change it; the sky behind the menu changes as you go
 //
@@ -229,8 +229,13 @@ function SkyPicker::MakeWindow() {
 			%s.consoleCommand = "SkyPicker::Slide(" @ %i @ ");";
 			// Inactive: the game lets the arrow keys move keyboard focus between the active controls on screen,
 			// like Tab, and a control with the focus takes every key, so no key map, the menu's included, sees one.
+			// An inactive slider still clicks and drags but draws no knob, so a mark under the track shows the value
+			// (under it, not on it: a control made later takes the clicks on the part it covers).
 			%s.active = "False";
 			FGSlider::setDiscretePositions("SkyPickerS" @ %i, 0);
+			%m = newObject("SkyPickerM" @ %i, FearGui::FGControl, 216, %y + 19, 8, 4);
+			HudKit::addChild("SkyPickerWin", "SkyPickerM" @ %i);
+			%m.opaque = "True";
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 456, %y, %w - 476, 18);
 		}
 	}
@@ -257,7 +262,7 @@ function SkyPicker::RowControls(%i) {
 		return "SkyPickerL" @ %i @ " SkyPickerV" @ %i @ " SkyPickerPrev" @ %i @ " SkyPickerPrev" @ %i @ "T SkyPickerNext" @ %i @ " SkyPickerNext" @ %i @ "T";
 	if (%kind == "toggle")
 		return "SkyPickerL" @ %i @ " SkyPickerBox" @ %i @ " SkyPickerBox" @ %i @ "T";
-	return "SkyPickerL" @ %i @ " SkyPickerSB" @ %i @ " SkyPickerS" @ %i @ " SkyPickerV" @ %i;
+	return "SkyPickerL" @ %i @ " SkyPickerSB" @ %i @ " SkyPickerS" @ %i @ " SkyPickerM" @ %i @ " SkyPickerV" @ %i;
 }
 
 function SkyPicker::ShowTab(%t) {
@@ -322,7 +327,7 @@ function SkyPicker::DrawHint() {
 		return;
 	%text = "<f1>" @ $SkyPicker::Help[$SkyPicker::Line];
 	if ($SkyPicker::Fresh)
-		%text = "<f0>arrows or mouse    type a number, Enter    alt k closes";
+		%text = "<f0>arrows or mouse    type a number, Enter    " @ SkyPicker::CloseKey() @ " closes";
 	if (String::len($SkyPicker::Entry) > 0)
 		%text = "<f2>" @ $SkyPicker::Entry @ "_     <f0>Enter sets it";
 	Control::setValue("SkyPickerHint", %text);
@@ -361,8 +366,16 @@ function SkyPicker::DrawRow(%i) {
 			%box = "[x]  ";
 		Control::setValue("SkyPickerBox" @ %i @ "T", %font @ %box @ SkyPicker::Text(%i));
 	}
-	else
+	else {
 		Control::setValue("SkyPickerV" @ %i, %font @ SkyPicker::Text(%i));
+		if ($SkyPicker::Kind[%i] == "slider" && $SkyPicker::Window) {
+			// the slider's mark: white on the selected line, the frame's green on the others
+			%m = Control::getId("SkyPickerM" @ %i);
+			%m.fillColor = "0.172549 0.6 0.070588";
+			if (%i == $SkyPicker::Line)
+				%m.fillColor = "1 1 1";
+		}
+	}
 }
 
 // Sliders are only placed here (opening, a tab, the keys), never by the redraw, so a drag is not fought.
@@ -375,6 +388,18 @@ function SkyPicker::PlaceSliders() {
 function SkyPicker::PlaceSlider(%i) {
 	%v = MarmaladeSkies::Get($SkyPicker::Get[%i]);
 	Control::setValue("SkyPickerS" @ %i, (%v - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]));
+	SkyPicker::PlaceMark(%i);
+}
+// The mark under slider %i at its value: where the stock knob's centre sits, 220 to 406 px along the 250 px slider.
+function SkyPicker::PlaceMark(%i) {
+	if (!$SkyPicker::Window || $SkyPicker::Kind[%i] != "slider")
+		return;
+	%f = (MarmaladeSkies::Get($SkyPicker::Get[%i]) - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]);
+	if (%f < 0)
+		%f = 0;
+	if (%f > 1)
+		%f = 1;
+	Control::setPosition("SkyPickerM" @ %i, floor(216 + %f * 186), 76 + SkyPicker::RowInTab(%i) * 32 + 19);
 }
 
 // A slider moved: its 0 to 1 position, to the line's steps.
@@ -388,6 +413,7 @@ function SkyPicker::Slide(%i) {
 		SkyPicker::Set(%i, %v);
 	else
 		SkyPicker::Draw();
+	SkyPicker::PlaceMark(%i);
 }
 
 function SkyPicker::Flip(%i) {
@@ -465,7 +491,27 @@ function SkyPicker::Close() {
 	MarmaladeSkies::Save();
 }
 
+// The Options bind ("Sky menu"). The default key (alt k) runs SkyPicker::DefaultKey instead, so the first press of an
+// Options key shows the player has their own, and the default key is retired for good.
 function SkyPicker::Toggle() {
+	$pref::SkyPicker::OwnKey = true;
+	SkyPicker::PopToggle();
+	SkyPicker::OpenOrClose();
+}
+
+function SkyPicker::DefaultKey() {
+	if (!$pref::SkyPicker::OwnKey)
+		SkyPicker::OpenOrClose();
+}
+
+// What the hint says closes the menu.
+function SkyPicker::CloseKey() {
+	if ($pref::SkyPicker::OwnKey)
+		return "your menu key";
+	return $SkyPicker::KeyMod @ " " @ $SkyPicker::Key;
+}
+
+function SkyPicker::OpenOrClose() {
 	if ($SkyPicker::KeysPushed)
 		SkyPicker::Close();
 	else if ($MarmaladeSkies::Loaded != "True")
@@ -488,18 +534,21 @@ function SkyPicker::Step(%by) {
 }
 
 function SkyPicker::onConnected() {
-	if (!$SkyPicker::TogglePushed) {
+	if (!$SkyPicker::TogglePushed && !$pref::SkyPicker::OwnKey) {
 		pushActionMap("skypickerToggle.sae");
 		$SkyPicker::TogglePushed = true;
 	}
 }
 
+function SkyPicker::PopToggle() {
+	if ($SkyPicker::TogglePushed)
+		popActionMap("skypickerToggle.sae");
+	$SkyPicker::TogglePushed = false;
+}
+
 function SkyPicker::onLeaveServer() {
 	SkyPicker::Close();
-	if ($SkyPicker::TogglePushed) {
-		popActionMap("skypickerToggle.sae");
-		$SkyPicker::TogglePushed = false;
-	}
+	SkyPicker::PopToggle();
 }
 
 function SkyPicker::Wake() {}
@@ -527,7 +576,7 @@ function SkyPicker::Init() {
 
 	// Own maps: newActionMap clears an existing map, so never reuse playMap.sae.
 	newActionMap("skypickerToggle.sae");
-	bindCommand(keyboard0, make, $SkyPicker::KeyMod, $SkyPicker::Key, TO, "SkyPicker::Toggle();");
+	bindCommand(keyboard0, make, $SkyPicker::KeyMod, $SkyPicker::Key, TO, "SkyPicker::DefaultKey();");
 	newActionMap("skypicker.sae");
 	bindCommand(keyboard0, make, "up", TO, "SkyPicker::Move(-1);");
 	bindCommand(keyboard0, make, "down", TO, "SkyPicker::Move(1);");
