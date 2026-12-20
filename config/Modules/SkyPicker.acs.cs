@@ -42,7 +42,7 @@ function SkyPicker::Row(%tab, %label, %key, %step, %min, %max, %kind) {
 SkyPicker::Row(0, "Sky", "current", 1, 0, 0, "sky");
 SkyPicker::Row(0, "Custom skies", "enabled", 1, 0, 1, "toggle");
 SkyPicker::Row(0, "Change every", "autocycle", 30, 0, 600, "slider");
-SkyPicker::Row(1, "Music reaction", "gain", 0.25, 0.25, 4, "slider");
+SkyPicker::Row(1, "Music reaction", "gain", 0.25, 0, 4, "slider");
 SkyPicker::Row(1, "Speed", "speed", 0.25, 0, 3, "slider");
 SkyPicker::Row(2, "Horizon fog", "horizonblend", 0.05, 0, 1, "slider");
 SkyPicker::Row(2, "Resolution", "skyquality", 25, 25, 100, "slider");
@@ -58,7 +58,7 @@ function SkyPicker::About(%key, %unit, %help) {
 SkyPicker::About("current", 1, "Picks a sky by its number; < and > step through them.");
 SkyPicker::About("enabled", 1, "Switches the custom skies on or off; off is the map's own sky.");
 SkyPicker::About("autocycle", 1, "Moves to the next sky every so many seconds; 0 never.");
-SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on this PC.");
+SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on this PC; 0 ignores it.");
 SkyPicker::About("speed", 100, "How fast the skies move; 0 holds them still.");
 SkyPicker::About("horizonblend", 100, "Blends the sky into the map's fog at the horizon.");
 SkyPicker::About("skyquality", 1, "Sky resolution, percent of the screen's; lower is faster.");
