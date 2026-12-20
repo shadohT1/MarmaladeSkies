@@ -499,6 +499,13 @@ static float gHorizonBlend = 0.35f;
 static int gSkyRate = 60;          // Hz cap for expensive sky/feedback updates (0 = every frame)
 static int gSkyQuality = 100;      // cached 3D sky resolution, percent of the screen
 static bool gHidePlanets = true;   // hide stock Tribes 1-bit chromakey planets & lens flares over opaque sky
+// Follow the map: each new map picks the sky named "stock_" + its sky file ("litesky.dml" -> stock_litesky),
+// or shows the map's own sky when there is none. Any sky picked by hand holds until the next map.
+static bool gFollowMap = false;
+static bool gMapStock = false;          // following, and this map's sky has no HD version: draw nothing
+static const void* gMapSkyObj = NULL;   // the Sky object and dml name last followed (a new map makes a new Sky)
+static const char* gMapSkyDml = NULL;
+static std::string gMapSkyName;         // e.g. "litesky", for Info and the picker
 
 // Map haze/fog state
 static float gMapHaze[3] = { 0.05f, 0.06f, 0.10f };
@@ -1158,6 +1165,7 @@ static void switchToShader(int newIdx) {
 	if (gShaders.empty()) return;
 	newIdx = ((newIdx % (int)gShaders.size()) + (int)gShaders.size()) % (int)gShaders.size();
 	gAutoCycleAccum = 0.0f;
+	gMapStock = false; // a pick by hand (or the map's own match) shows a custom sky until the next map
 
 	if (newIdx == gCurrentShader) return;
 
@@ -1846,7 +1854,7 @@ static void* gOrigPlanetRender = NULL;
 static void* gOrigLensFlareRender = NULL;
 
 static bool shouldHideStockPlanets(void* rc) {
-	if (!gEnabled || !gHidePlanets || gBlendMode != 0 || gAlpha < 0.999f || !gGlReady || gShaders.empty() || !rc)
+	if (!gEnabled || gMapStock || !gHidePlanets || gBlendMode != 0 || gAlpha < 0.999f || !gGlReady || gShaders.empty() || !rc)
 		return false;
 	char* camera = *((char**)rc + 1);
 	if (!camera || *(int*)(camera + 0x04) != 0) return false;
@@ -1873,6 +1881,43 @@ static void __fastcall hookLensFlareRender(void* self, void* /*edx*/, void* rc) 
 	((SkyRenderFn)gOrigLensFlareRender)(self, rc);
 }
 
+// "Skies\\LiteSky.dml" -> "stock_litesky"; "" when there is no name.
+static std::string mapSkyShaderName(const char* dml, std::string* bare) {
+	if (!dml) return "";
+	const char* base = dml;
+	for (const char* c = dml; *c; ++c)
+		if (*c == '\\' || *c == '/') base = c + 1;
+	std::string name;
+	for (const char* c = base; *c && *c != '.'; ++c) name.push_back((char)tolower((unsigned char)*c));
+	if (bare) *bare = name;
+	return name.empty() ? "" : "stock_" + name;
+}
+
+// On a new map (a new Sky object or dml name) pick its HD sky, or the map's own. CPU state only.
+static void followMapSky(void* sky) {
+	if (gShaders.empty()) return; // not loaded yet: try again next frame
+	// The render hook gets Sky + 0xa0 (Sky::render calls on with this - 0xa0; its this+0x40 "loaded" flag is
+	// Sky::load's +0xe0 and its this+0x28 colour is skyColor at 0xc8). Sky::dmlName is at 0xb8 (initFields
+	// 0x004d86b0), so here +0x18.
+	const char* dml = sky ? *(const char**)((char*)sky + 0x18) : NULL;
+	if (sky == gMapSkyObj && dml == gMapSkyDml) return;
+	gMapSkyObj = sky;
+	gMapSkyDml = dml;
+	const std::string want = mapSkyShaderName(dml, &gMapSkyName);
+	for (int i = 0; i < (int)gShaders.size(); i++) {
+		if (!want.empty() && _stricmp(gShaders[i].name.c_str(), want.c_str()) == 0) {
+			switchToShader(i);
+			print("MarmaladeSkies: map sky %s -> %s", gMapSkyName.c_str(), gShaders[i].name.c_str());
+			return;
+		}
+	}
+	gMapStock = true;
+	if (gMapSkyName.empty())
+		print("MarmaladeSkies: this map's sky is plain colour (no sky file); showing the map's own");
+	else
+		print("MarmaladeSkies: map sky %s has no HD version; showing the map's own", gMapSkyName.c_str());
+}
+
 static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 	((SkyRenderFn)gOrigSkyRender)(self, rc);
 
@@ -1894,6 +1939,8 @@ static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 			gMapHaze[i] = rawHaze[i] < 0.0f ? 0.0f : (rawHaze[i] > 1.0f ? 1.0f : rawHaze[i]);
 		}
 	}
+	if (gFollowMap) followMapSky(self);
+	if (gMapStock) return; // the map's own sky, untouched
 	if (gCustomHazeOn) setSurfaceHazeColor(surface, gCustomHaze);
 	renderMarmaladeSkies(camera);
 }
@@ -2213,6 +2260,23 @@ static const char* __cdecl cmdHidePlanets(void*, int, int argc, const char** arg
 	return "True";
 }
 
+static void setFollowMap(bool on) {
+	gFollowMap = on;
+	gMapStock = false;
+	gMapSkyObj = NULL; // following again picks the current map's sky at the next frame
+	gMapSkyDml = NULL;
+}
+
+static const char* __cdecl cmdFollowMap(void*, int, int argc, const char** argv) {
+	if (argc != 2) {
+		print("MarmaladeSkies::FollowMap(0|1)  (1: each map picks its stock_<sky> HD sky, else its own sky)");
+		return "False";
+	}
+	setFollowMap(atoi(argv[1]) != 0);
+	print("MarmaladeSkies: follow the map's sky = %s", gFollowMap ? "on" : "off");
+	return "True";
+}
+
 // ---------------------------------------------------------------------------------------
 // Preferences persistence: plugins\MarmaladeSkies.ini
 
@@ -2256,6 +2320,7 @@ static void resetPrefsToDefaults() {
 	gSkyRate = 60;
 	gSkyQuality = 100;
 	gHidePlanets = true;
+	setFollowMap(false);
 	gFadeSec = 2.0f;
 	gAutoCycleSec = 0.0f;
 	gAutoCycleAccum = 0.0f;
@@ -2399,6 +2464,12 @@ static bool applyPrefEntries(const std::map<std::string, std::string>& rawEntrie
 		anyApplied = true;
 	}
 
+	it = kv.find("followmap");
+	if (it != kv.end() && parseBoolText(it->second.c_str(), bv)) {
+		setFollowMap(bv);
+		anyApplied = true;
+	}
+
 	return anyApplied;
 }
 
@@ -2465,6 +2536,7 @@ static bool savePrefsToFile(const std::string& path) {
 	if (gSkyRate != 60) fprintf(fp, "SkyRate=%d\n", gSkyRate);
 	if (gSkyQuality != 100) fprintf(fp, "SkyQuality=%d\n", gSkyQuality);
 	if (!gHidePlanets) fprintf(fp, "HidePlanets=false\n");
+	if (gFollowMap) fprintf(fp, "FollowMap=true\n");
 	fclose(fp);
 	return true;
 }
@@ -2538,6 +2610,9 @@ static const char* __cdecl cmdInfo(void*, int, int, const char**) {
 	snprintf(stats, sizeof(stats), "skyRate=%dHz skyQuality=%d percent hidePlanets=%s",
 		gSkyRate, gSkyQuality, gHidePlanets ? "on" : "off");
 	print("  Perf: %s", stats);
+	snprintf(stats, sizeof(stats), "%s, follow %s%s", gMapSkyName.empty() ? "unknown" : gMapSkyName.c_str(),
+		gFollowMap ? "on" : "off", gMapStock ? " (showing the map's own)" : "");
+	print("  Map sky: %s", stats);
 	if (gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size()) {
 		const auto& sh = gShaders[gCurrentShader];
 		if (!sh.passes.empty()) {
@@ -2566,6 +2641,7 @@ static const char* __cdecl cmdGet(void*, int, int argc, const char** argv) {
 		const int i = argc > 2 ? atoi(argv[2]) : gCurrentShader + 1;
 		return i >= 1 && i <= count ? gShaders[i - 1].name.c_str() : "";
 	}
+	if (key == "mapsky") return gMapSkyName.c_str();
 	float v;
 	if (key == "count") v = (float)count;
 	else if (key == "current") v = (float)(count ? gCurrentShader + 1 : 0);
@@ -2575,8 +2651,10 @@ static const char* __cdecl cmdGet(void*, int, int argc, const char** argv) {
 	else if (key == "gain") v = gGain;
 	else if (key == "speed") v = gSpeed;
 	else if (key == "skyquality") v = (float)gSkyQuality;
+	else if (key == "followmap") v = gFollowMap ? 1.0f : 0.0f;
+	else if (key == "mapstock") v = gMapStock ? 1.0f : 0.0f;
 	else {
-		print("MarmaladeSkies::Get(count | current | name [, number] | enabled | autocycle | horizonblend | gain | speed | skyquality)");
+		print("MarmaladeSkies::Get(count | current | name [, number] | enabled | autocycle | horizonblend | gain | speed | skyquality | followmap | mapstock | mapsky)");
 		return "";
 	}
 	snprintf(gResultBuf, sizeof(gResultBuf), "%g", v);
@@ -2612,6 +2690,7 @@ static void addCommands() {
 	addCommand(console, 0, "MarmaladeSkies::SetSkyRate", cmdSetSkyRate, 0);
 	addCommand(console, 0, "MarmaladeSkies::SetSkyQuality", cmdSetSkyQuality, 0);
 	addCommand(console, 0, "MarmaladeSkies::HidePlanets", cmdHidePlanets, 0);
+	addCommand(console, 0, "MarmaladeSkies::FollowMap", cmdFollowMap, 0);
 	addCommand(console, 0, "MarmaladeSkies::Save", cmdSavePrefs, 0);
 	addCommand(console, 0, "MarmaladeSkies::SavePrefs", cmdSavePrefs, 0);
 	addCommand(console, 0, "MarmaladeSkies::Load", cmdLoadPrefs, 0);

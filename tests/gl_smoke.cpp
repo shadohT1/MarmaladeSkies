@@ -21,7 +21,7 @@ static void requireNoGlError(const char* operation) {
 
 static void requireLoadedShaders() {
 	require(gFboReady && gProjectProg, "feedback and projection are unavailable");
-	require(gShaders.size() == 14, "expected all 14 bundled shaders to link");
+	require(gShaders.size() == 30, "expected all 30 bundled shaders to link");
 	size_t legacyCount = 0;
 	for (const ShaderEntry& shader : gShaders) {
 		require(shader.program != 0, "loaded shader has no program");
@@ -673,7 +673,40 @@ int main(int argc, char** argv) {
 		resetPrefsToDefaults();
 	}
 
-	printf("GL smoke passed on %s (%s), all 14 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
+	// Follow the map: the Sky's dmlName picks stock_<name>; a hand pick holds until a new Sky
+	{
+		char skyA[0x100] = {}, skyB[0x100] = {};
+		const char* dmlA = "Skies\\LiteSky.dml";
+		const char* dmlB = "custom_nohd.dml"; // a map's own sky with no stock_ shader
+		*(const char**)(skyA + 0x18) = dmlA; // the hook sees Sky + 0xa0; dmlName is Sky + 0xb8
+		*(const char**)(skyB + 0x18) = dmlB;
+		const char* on[] = { "FollowMap", "1" };
+		cmdFollowMap(NULL, 0, 2, on);
+		followMapSky(skyA);
+		require(gShaders[gCurrentShader].name == "stock_litesky" && !gMapStock && gMapSkyName == "litesky",
+			"follow the map picks stock_litesky for LiteSky.dml");
+		switchToShader(feedback);
+		followMapSky(skyA);
+		require(gCurrentShader == feedback, "a hand pick holds on the same map");
+		followMapSky(skyB);
+		const char* query[] = { "Get", "mapstock" };
+		require(gMapStock && gCurrentShader == feedback && !strcmp(cmdGet(NULL, 0, 2, query), "1"),
+			"a map sky without an HD version shows the map's own");
+		switchToShader(1);
+		require(!gMapStock, "a hand pick replaces the map's own sky");
+		followMapSky(skyA);
+		require(gShaders[gCurrentShader].name == "stock_litesky", "a new map follows again");
+
+		const std::string iniPath = "Release\\test_marmalade_follow.ini";
+		require(savePrefsToFile(iniPath), "savePrefsToFile failed (follow)");
+		resetPrefsToDefaults();
+		require(!gFollowMap && !gMapStock, "follow the map is off by default");
+		require(loadPrefsFromFile(iniPath) && gFollowMap, "FollowMap ini round-trip");
+		DeleteFileA(iniPath.c_str());
+		resetPrefsToDefaults();
+	}
+
+	printf("GL smoke passed on %s (%s), all 30 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
 	wglMakeCurrent(NULL, NULL);
 	wglDeleteContext(replacement);
 	ReleaseDC(window, dc);

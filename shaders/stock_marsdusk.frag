@@ -1,0 +1,235 @@
+#version 120
+// stock_marsdusk.frag
+// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// HD sky inspired by Tribes' marsdusk (Strung Out): a smoky Mars dusk. A broken deck of grey-brown
+// cloud covers the sky; low in the south-east the sun breaks through in a bright cream glow, its light
+// silvering the edges round it, and the far side glows orange-brown. Black below the deck's far edge.
+// Original work for MarmaladeSkies; only the stock sky's palette and layout are borrowed. Layout from
+// in-game shots on Strung Out: the glow centred about heading 115, 20 degrees up; cream breaks near
+// heading 190, orange cloud from 230 to 300; dark below about 8 degrees.
+// Cloud engine from stock_marsdaycloud and stock_nitesky (puffs on a lattice that wraps with the
+// wind, turned noise octaves, a two-stage march, lighting from cloud depth).
+
+uniform float iTime;
+uniform float uAlpha;
+uniform vec3 uHazeColor;
+uniform float uHorizonBlend;
+varying vec3 vRay;
+
+const float PI = 3.14159265;
+const float SUN_HEADING = 115.0;  // degrees; a camera at heading h faces (-sin h, cos h)
+const float SUN_EL = 22.0;        // degrees up, behind the cloud
+const vec3 SUN_DIR = vec3(-0.840314, -0.391845, 0.374607);  // from the heading and elevation
+
+const float PER = 128.0;     // value noise repeats every PER cells
+const float WRAP_KM = 256.0; // the wind wraps here: a whole number of periods of every cloud pattern
+const float BASE_KM = 1.6;   // deck bottom and thickness, in km above the camera
+const float THICK_KM = 0.7;
+const float SIGMA_VIEW = 14.0;  // extinction per km at full density; soft, smoky edges
+const float SIGMA = 14.0;
+const float PUFF_MEAN = 0.62;   // the puffs' average: far puffs smaller than a pixel fade to it
+const vec2 ALONG = vec2(0.6, -0.8);  // the wind's direction
+const float COVER = 0.2;     // a broken deck: masses with breaks between
+// The heaps are drawn twice the day decks' size (the deck keeps its height), so they spread into broad,
+// flat masses of smoke instead of cumulus puffs.
+const float FS = 0.5;
+
+float hash3(vec3 c) {
+    vec3 p = fract(c * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise3(vec3 x, float per) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 o = vec2(1.0, 0.0);
+    float a = hash3(mod(i, per)),          b = hash3(mod(i + o.xyy, per));
+    float c = hash3(mod(i + o.yxy, per)),  d = hash3(mod(i + o.xxy, per));
+    float e = hash3(mod(i + o.yyx, per)),  g = hash3(mod(i + o.xyx, per));
+    float h = hash3(mod(i + o.yxx, per)),  k = hash3(mod(i + o.xxx, per));
+    return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
+}
+
+// Layered noise. Each finer layer is turned by the whole-number matrix [2 -1; 1 2] (27 degrees, sqrt 5
+// finer), so no two layers share a grid, and whole numbers keep the wind's wrap a whole period in every
+// layer. Layers smaller than about twice lod (km; the first layer's cells are cell0 km) fade out.
+float billows(vec3 q, float lod, int count, float cell0) {
+    float v = 0.0;
+    float amp = 0.5;
+    float cell = cell0;
+    for (int k = 0; k < 5; k++) {
+        if (k >= count) break;
+        float w = smoothstep(1.5, 3.0, cell / lod);
+        if (w <= 0.0) break;
+        v += amp * w * (abs(noise3(q, PER) * 2.0 - 1.0) - 0.5);
+        q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
+        amp *= 0.6;
+        cell *= 0.44721;
+    }
+    return v;
+}
+
+// Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
+// The lattice repeats every `cells` along the wind, so it wraps with the wind.
+float puffs(vec2 c, float cells) {
+    vec2 i = floor(c);
+    float best = 9.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 n = i + vec2(float(x), float(y));
+            vec2 m = mod(n, cells);
+            vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
+            best = min(best, length(n + 0.5 + j * 0.75 - c));
+        }
+    }
+    float r = best / 0.6;
+    return sqrt(max(1.0 - r * r, 0.0));
+}
+
+// Signed cloud field at p (above 0 is cloud), in fractions of the deck's thickness. count 0 leaves out
+// the fine detail (it adds at most about 0.85).
+float field(vec3 p, float wind, float lod, int count) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    // More cloud toward the sun, thinned to a veil in density(): the stock sky's glow is lit haze.
+    float clear = smoothstep(0.8, 0.97, dot(normalize(p), SUN_DIR));
+    lod *= FS;
+    float u = dot(p.xy * FS, ALONG) + wind;             // pattern km along the wind
+    float v = dot(p.xy * FS, vec2(-ALONG.y, ALONG.x));  // across it
+    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 64.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 64.0)) - 0.5;
+    // Heaps (4 by 3.3 km) carrying smaller lumps (1.6 by 1.25 km), each fading to its average where it
+    // is too small. Drawn out a little along the wind, toward the stock sky's streaks (64 and 160 per wrap).
+    float big = puffs(vec2(u * 0.25, v * 0.3) + wp * 0.5, 64.0);
+    float med = puffs(vec2(u * 0.625, v * 0.8) + wp * 0.9, 160.0);
+    float pf = mix(PUFF_MEAN, big, smoothstep(1.5, 3.0, 2.67 / lod)) * 0.7
+             + mix(PUFF_MEAN, med, smoothstep(1.5, 3.0, 1.0 / lod)) * 0.5;
+    // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
+    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
+              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
+    // Cauliflower lumps on the edges and undersides (2 per km: four periods per wrap).
+    float detail = billows(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, count, 0.5);
+    float top = pf * 0.7 + cov * 1.4 + detail * 0.75 + COVER + clear * 0.35;
+    float base = 0.25 - detail * 0.3;
+    return min(min(top - h, (h - base) * 2.0), (0.97 - h) * 2.0);
+}
+
+float density(vec3 p, float wind, float lod, int count, float sharp) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float f = field(p, wind, lod, count);
+    // Toward the sun the cloud thins to a veil, so the glow shows through it: the stock sky's bright
+    // patch. (Thick there, the cloud stood as dark silhouettes with silver edges.)
+    float veil = 1.0 - 0.75 * smoothstep(0.82, 0.97, dot(normalize(p), SUN_DIR));
+    return veil * clamp(min(f * sharp, min((h - 0.05) * 20.0, (0.97 - h) * 20.0)), 0.0, 1.0);
+}
+
+// How deep inside the cloud p is, for lighting.
+float depthAt(vec3 p, float wind, float lod, int count) {
+    float h = (p.z - BASE_KM) / THICK_KM;
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    return max(field(p, wind, lod, count) * 2.0, 0.0);
+}
+
+float hg(float mu, float g) {
+    float g2 = g * g;
+    return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * mu, 1.5);
+}
+
+void main() {
+    vec3 d = normalize(vRay);
+    float pix = max(length(fwidth(d)), 1e-4);   // radians per pixel
+    float el = degrees(asin(clamp(d.z, -1.0, 1.0)));
+    float hd = atan(-d.x, d.y);
+    float dh = mod(hd - radians(SUN_HEADING) + PI, 2.0 * PI) - PI;  // heading from the sun, -PI..PI
+    float hs = radians(SUN_HEADING);
+    float se = radians(SUN_EL);
+    vec3 sunDir = SUN_DIR;
+    float mu = dot(d, sunDir);
+    float ang = degrees(acos(clamp(mu, -1.0, 1.0)));
+    float away = smoothstep(0.3, 2.4, abs(dh));     // 0 toward the sun, 1 facing away
+
+    // The sky behind the deck: dark smoke grey, a cream glow round the hidden sun, warmer low down.
+    vec3 col = mix(vec3(0.045, 0.04, 0.038), vec3(0.02, 0.018, 0.018), smoothstep(10.0, 50.0, el));
+    col += vec3(1.0, 0.88, 0.68) * (exp(-ang / 15.0) * 0.7 + exp(-ang / 30.0) * 0.25);
+    col += vec3(0.45, 0.3, 0.15) * exp(-ang / 50.0) * 0.12;
+    col += vec3(0.35, 0.17, 0.05) * away * exp(-max(el - 15.0, 0.0) / 20.0) * 0.12;
+
+    float t0 = BASE_KM / max(d.z, 1e-4);
+    float t1 = min((BASE_KM + THICK_KM) / max(d.z, 1e-4), t0 + 16.0);
+    if (d.z > 0.03) {
+        float wc = mod(iTime * 0.004, WRAP_KM);   // 4 m/s; wraps after 64000 s
+        vec3 L = sunDir;
+        const int COARSE = 40;
+        float dtC = max(0.03, (t1 - t0) / float(COARSE));
+        float tc = t0;
+        float tHit = -1.0;
+        for (int i = 0; i < COARSE; i++) {
+            if (tc > t1) break;
+            if (field(d * tc, wc, max(dtC, tc * pix * 1.5), 0) > -0.88) { tHit = max(tc - dtC, t0); break; }
+            tc += dtC;
+        }
+        float T = 1.0;
+        vec3 light = vec3(0.0);
+        if (tHit >= 0.0) {
+            float phase = mix(hg(mu, 0.6), hg(mu, -0.2), 0.3) * 0.45;
+            // The sun burning through the smoke: a narrow forward lobe, the glow's bright core.
+            float core = hg(mu, 0.85) * 0.1;
+            // Sunlight: cream, dimmer on the far side.
+            vec3 sunC = mix(vec3(0.85, 0.7, 0.55), vec3(1.0, 0.9, 0.72), exp(-ang / 25.0)) * 2.7 * mix(1.0, 0.3, away);
+            // Smoke-grey skylight; the far side's orange comes from the afterglow patches below.
+            vec3 amb = vec3(0.075, 0.072, 0.07);
+            tc = tHit;
+            for (int i = 0; i < 48; i++) {
+                if (tc > t1) break;
+                float dt = clamp(tc * 0.004, 0.02, 0.08);
+                float lod = max(dt, tc * pix * 1.5);
+                float sharp = clamp(0.2 / (tc * pix * 1.5), 4.0, 25.0);
+                vec3 p = d * tc;
+                float den = density(p, wc, lod, 5, sharp);
+                if (den > 0.003) {
+                    float od = depthAt(p + L * 0.05, wc, lod, 5) * 0.12
+                             + depthAt(p + L * 0.2, wc, lod, 5) * 0.2
+                             + depthAt(p + L * 0.6, wc, max(lod, 0.08), 0) * 0.3
+                             + depthAt(p + L * 1.5, wc, max(lod, 0.08), 0) * 0.4;
+                    float tau = od * SIGMA;
+                    float sunLight = exp(-tau) * phase + 0.12 * exp(-tau * 0.4) * mix(1.0, phase, 0.5)
+                                   + 0.03 * exp(-tau * 0.15) + exp(-tau * 0.2) * core;
+                    float h = (p.z - BASE_KM) / THICK_KM;
+                    // On the far side the afterglow lights patches of the cloud orange (1 pattern km,
+                    // 2 km across, moving with the wind; 256 to the wrap; 4 km patches covered it in one
+                    // flat wash). Skylight and orange fade into thick cloud,
+                    // so the cloud keeps its shape rather than standing as a flat fill.
+                    float u = dot(p.xy * FS, ALONG) + wc;
+                    float v = dot(p.xy * FS, vec2(-ALONG.y, ALONG.x));
+                    float glowPatch = smoothstep(0.5, 0.8, noise3(vec3(u, v, 9.0), 256.0));
+                    float thin = exp(-tau * 0.25);
+                    vec3 lum = sunC * sunLight + amb * mix(0.6, 1.0, h) * mix(0.4, 1.0, thin)
+                             + vec3(1.0, 0.45, 0.08) * 1.3 * glowPatch * away * thin * smoothstep(50.0, 30.0, el);
+                    float ext = exp(-den * SIGMA_VIEW * dt);
+                    light += T * (1.0 - ext) * lum;
+                    T *= ext;
+                    if (T < 0.02) break;
+                }
+                tc += dt;
+            }
+        }
+        float cover = 1.0 - T;
+        vec3 cloud = light / max(cover, 1e-3);
+        float peak = max(cloud.r, max(cloud.g, cloud.b));
+        cloud *= (peak > 0.9) ? (0.9 + (peak - 0.9) / (1.0 + (peak - 0.9) * 4.0)) / peak : 1.0;
+        // Far parts of the deck sink into the dusk murk.
+        cloud = mix(vec3(0.04, 0.035, 0.035), cloud, exp(-t0 / 14.0));
+        col = mix(col, cloud, cover);
+    }
+
+    // Black murk below the deck's far edge.
+    col = mix(vec3(0.015, 0.012, 0.012), col, smoothstep(2.0, 11.0, el));
+
+    // Horizon fog: the map's own haze in the last few degrees.
+    float fog = exp(-max(el, 0.0) * 0.6) * uHorizonBlend;
+    col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
+    // A fixed screen dither so the dark gradients do not band at 8 bits.
+    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    gl_FragColor = vec4(col, uAlpha);
+}
