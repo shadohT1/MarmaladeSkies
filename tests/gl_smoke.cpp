@@ -21,7 +21,7 @@ static void requireNoGlError(const char* operation) {
 
 static void requireLoadedShaders() {
 	require(gFboReady && gProjectProg, "feedback and projection are unavailable");
-	require(gShaders.size() == 29, "expected all 29 bundled shaders to link");
+	require(gShaders.size() == 30, "expected all 30 bundled shaders to link");
 	size_t legacyCount = 0;
 	for (const ShaderEntry& shader : gShaders) {
 		require(shader.program != 0, "loaded shader has no program");
@@ -706,7 +706,7 @@ int main(int argc, char** argv) {
 		resetPrefsToDefaults();
 	}
 
-	printf("GL smoke passed on %s (%s), all 29 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
+	printf("GL smoke passed on %s (%s), all 30 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
 	wglMakeCurrent(NULL, NULL);
 	wglDeleteContext(replacement);
 	ReleaseDC(window, dc);
