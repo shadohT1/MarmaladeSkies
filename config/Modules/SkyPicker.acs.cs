@@ -185,17 +185,23 @@ function SkyPicker::MakeWindow() {
 	for (%h = 0; %h < $Hud::Count; %h++)
 		if ($Hud::Huds[%h, name] == "SkyPickerWin")
 			$Hud::Huds[%h, sleep] = "SkyPicker::Close";
-	// a row of tabs, each a box with a click layer over it (the box first, so it does not take the click)
+	// Decoration goes first: a control made later lies over it and takes its clicks, wherever they overlap.
+	// tabs: boxes, the open tab's stock frame, then the click layers
 	for (%t = 0; %t < $SkyPicker::Tabs; %t++) {
 		%box = newObject("SkyPickerTabBox" @ %t, FearGui::FGControl, 20 + %t * 112, 32, 104, 24);
 		HudKit::addChild("SkyPickerWin", "SkyPickerTabBox" @ %t);
-		%box.border = "True";
 		%box.borderColor = "0.172549 0.6 0.070588";
 		%box.fillColor = "0.06 0.24 0.03";
-		%b = Obj::named("SkyPickerTab" @ %t, "HudButton", %p, 20 + %t * 112, 32, 104, 24);
-		HudButton::onClick(%b, "SkyPicker::ShowTab", %t);
 	}
+	newObject("SkyPickerTabOn", FearGui::FearGuiBox, 20, 32, 104, 24);
+	HudKit::addChild("SkyPickerWin", "SkyPickerTabOn");
+	for (%t = 0; %t < $SkyPicker::Tabs; %t++)
+		HudButton::onClick(Obj::named("SkyPickerTab" @ %t, "HudButton", %p, 20 + %t * 112, 32, 104, 24), "SkyPicker::ShowTab", %t);
 	%w = $SkyPicker::WinW;
+	%bar = newObject("SkyPickerBar", FearGui::FGControl, 16, 71, %w - 32, 26);
+	HudKit::addChild("SkyPickerWin", "SkyPickerBar");
+	%bar.opaque = "True";
+	%bar.fillColor = "0.06 0.24 0.03";
 	for (%i = 0; %i < $SkyPicker::Rows; %i++) {
 		%y = 76 + SkyPicker::RowInTab(%i) * 32;
 		Obj::named("SkyPickerL" @ %i, "HudLabel", %p, 24, %y, 160, 18);
@@ -204,12 +210,9 @@ function SkyPicker::MakeWindow() {
 			// Before the buttons: setting a label's text widens it to the window, and a label made later lies
 			// over the > button and takes its clicks.
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 222, %y, %w - 276, 18);
-			%b = Obj::named("SkyPickerPrev" @ %i, "HudButton", %p, 190, %y - 3, 24, 22);
-			HudButton::setLabel(%b, "<");
-			HudButton::onClick(%b, "SkyPicker::Step", -1);
-			%b = Obj::named("SkyPickerNext" @ %i, "HudButton", %p, %w - 48, %y - 3, 24, 22);
-			HudButton::setLabel(%b, ">");
-			HudButton::onClick(%b, "SkyPicker::Step", 1);
+			// arrow images are set by DrawRow
+			HudButton::onClick(Obj::named("SkyPickerPrev" @ %i, "HudButton", %p, 190, %y - 3, 24, 22), "SkyPicker::Step", -1);
+			HudButton::onClick(Obj::named("SkyPickerNext" @ %i, "HudButton", %p, %w - 48, %y - 3, 24, 22), "SkyPicker::Step", 1);
 		}
 		else if (%kind == "toggle") {
 			%b = Obj::named("SkyPickerBox" @ %i, "HudButton", %p, 190, %y - 3, %w - 214, 22);
@@ -221,6 +224,12 @@ function SkyPicker::MakeWindow() {
 			HudKit::addChild("SkyPickerWin", "SkyPickerSB" @ %i);
 			%back.opaque = "True";
 			%back.fillColor = "0 0 0";
+			// Inactive sliders draw no knob, so a mark behind the slider shows the value: it sticks out above and
+			// below the track and shows through the track art's clear edges (behind it, not on it: a control made
+			// later takes the clicks on the part it covers).
+			%m = newObject("SkyPickerM" @ %i, FearGui::FGControl, 216, %y - 3, 8, 23);
+			HudKit::addChild("SkyPickerWin", "SkyPickerM" @ %i);
+			%m.opaque = "True";
 			%s = newObject("SkyPickerS" @ %i, FearGui::FGSlider, 190, %y, 250, 17);
 			HudKit::addChild("SkyPickerWin", "SkyPickerS" @ %i);
 			%s.minVal = "0";
@@ -229,13 +238,9 @@ function SkyPicker::MakeWindow() {
 			%s.consoleCommand = "SkyPicker::Slide(" @ %i @ ");";
 			// Inactive: the game lets the arrow keys move keyboard focus between the active controls on screen,
 			// like Tab, and a control with the focus takes every key, so no key map, the menu's included, sees one.
-			// An inactive slider still clicks and drags but draws no knob, so a mark under the track shows the value
-			// (under it, not on it: a control made later takes the clicks on the part it covers).
+			// An inactive slider still clicks and drags.
 			%s.active = "False";
 			FGSlider::setDiscretePositions("SkyPickerS" @ %i, 0);
-			%m = newObject("SkyPickerM" @ %i, FearGui::FGControl, 216, %y + 19, 8, 4);
-			HudKit::addChild("SkyPickerWin", "SkyPickerM" @ %i);
-			%m.opaque = "True";
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 456, %y, %w - 476, 18);
 		}
 	}
@@ -298,10 +303,18 @@ function SkyPicker::DrawWindow() {
 			%font = "<f2>";
 		%box = Control::getId("SkyPickerTabBox" @ %t);
 		%box.opaque = "False";
-		if (%t == $SkyPicker::CurTab)
-			%box.opaque = "True"; // the open tab is filled
+		%box.border = "True";
+		if (%t == $SkyPicker::CurTab) {
+			%box.opaque = "True"; // the open tab is filled, in the stock bevelled frame
+			%box.border = "False";
+			Control::setPosition("SkyPickerTabOn", 20 + %t * 112, 32);
+		}
 		Control::setValue("SkyPickerTab" @ %t @ "T", %font @ "   " @ $SkyPicker::TabLabel[%t]);
 	}
+	// the bar behind the selected line
+	Control::setVisible("SkyPickerBar", $SkyPicker::Line != -1);
+	if ($SkyPicker::Line != -1)
+		Control::setPosition("SkyPickerBar", 16, 71 + SkyPicker::RowInTab($SkyPicker::Line) * 32);
 	for (%i = 0; %i < $SkyPicker::Rows; %i++) {
 		if ($SkyPicker::RowTab[%i] == $SkyPicker::CurTab)
 			SkyPicker::DrawRow(%i);
@@ -361,13 +374,24 @@ function SkyPicker::DrawRow(%i) {
 		%font = "<f2>";
 	Control::setValue("SkyPickerL" @ %i, %font @ $SkyPicker::Label[%i]);
 	if ($SkyPicker::Kind[%i] == "toggle") {
-		%box = "[  ]  ";
+		%box = "<b0,1:BTN_Checkbox_DF.png>  ";
 		if (MarmaladeSkies::Get($SkyPicker::Get[%i]) == 1)
-			%box = "[x]  ";
+			%box = "<b0,1:BTN_Checkbox_ON.png>  ";
 		Control::setValue("SkyPickerBox" @ %i @ "T", %font @ %box @ SkyPicker::Text(%i));
 	}
 	else {
 		Control::setValue("SkyPickerV" @ %i, %font @ SkyPicker::Text(%i));
+		if ($SkyPicker::Kind[%i] == "sky") {
+			// the HUD's own scroll arrows, lit on the selected line
+			%left = "006";
+			%right = "009";
+			if (%i == $SkyPicker::Line) {
+				%left = "007";
+				%right = "010";
+			}
+			Control::setValue("SkyPickerPrev" @ %i @ "T", "<b0,0:HudScrollCtrl.pba." @ %left @ ".png>");
+			Control::setValue("SkyPickerNext" @ %i @ "T", "<b0,0:HudScrollCtrl.pba." @ %right @ ".png>");
+		}
 		if ($SkyPicker::Kind[%i] == "slider" && $SkyPicker::Window) {
 			// the slider's mark: white on the selected line, the frame's green on the others
 			%m = Control::getId("SkyPickerM" @ %i);
@@ -390,7 +414,7 @@ function SkyPicker::PlaceSlider(%i) {
 	Control::setValue("SkyPickerS" @ %i, (%v - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]));
 	SkyPicker::PlaceMark(%i);
 }
-// The mark under slider %i at its value: where the stock knob's centre sits, 220 to 406 px along the 250 px slider.
+// The mark behind slider %i at its value: where the stock knob's centre sits, 220 to 406 px along the 250 px slider.
 function SkyPicker::PlaceMark(%i) {
 	if (!$SkyPicker::Window || $SkyPicker::Kind[%i] != "slider")
 		return;
@@ -399,7 +423,7 @@ function SkyPicker::PlaceMark(%i) {
 		%f = 0;
 	if (%f > 1)
 		%f = 1;
-	Control::setPosition("SkyPickerM" @ %i, floor(216 + %f * 186), 76 + SkyPicker::RowInTab(%i) * 32 + 19);
+	Control::setPosition("SkyPickerM" @ %i, floor(216 + %f * 186), 76 + SkyPicker::RowInTab(%i) * 32 - 3);
 }
 
 // A slider moved: its 0 to 1 position, to the line's steps.
