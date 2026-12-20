@@ -24,6 +24,8 @@ Press **Alt+K** in a game to open the sky picker. Up and down choose a line, lef
 
 The picker takes the arrow keys only while it is open. Under the binds in Options you can set your own keys for **Sky menu**, **Custom skies on/off**, **Next sky** and **Previous sky**. To change the Alt+K default itself, edit the top of `SkyPicker.acs.cs`. If the TangerineTrees terrain menu is open, opening the sky picker closes it, since both use the arrow keys. It needs a config that has `Core\Hud.cs`, such as LastHope. With any other config, use the console commands below.
 
+With [t1-script-libs](https://github.com/tr1bes/t1-script-libs) installed (copy its `config\` folder into your Tribes `config\` folder and add `exec("libs\\lib.cs");` as the first line of `config\autoexec.cs`), the picker is a window with tabs that also works with the mouse: click a tab, the `<` `>` arrows or a `[x]` box, or drag a slider. Without it, the picker is a plain list worked by the arrow keys. Its tabs are **Sky** (sky, custom skies on/off, change every), **Music** (music reaction, speed) and **Screen** (horizon fog, resolution).
+
 If the game slows down, lower **Resolution** in the picker.
 
 ## Console commands
