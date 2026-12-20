@@ -15,7 +15,7 @@ $SkyPicker::KeyMod = "alt";
 $SkyPicker::Key = "k";
 
 $SkyPicker::W = 392;
-$SkyPicker::H = 122;
+$SkyPicker::H = 138;
 
 $SkyPicker::Tabs = 0;
 function SkyPicker::Tab(%label) {
@@ -41,6 +41,7 @@ function SkyPicker::Row(%tab, %label, %key, %step, %min, %max, %kind) {
 }
 SkyPicker::Row(0, "Sky", "current", 1, 0, 0, "sky");
 SkyPicker::Row(0, "Custom skies", "enabled", 1, 0, 1, "toggle");
+SkyPicker::Row(0, "Follow the map", "followmap", 1, 0, 1, "toggle");
 SkyPicker::Row(0, "Change every", "autocycle", 30, 0, 600, "slider");
 SkyPicker::Row(1, "Music reaction", "gain", 0.25, 0, 4, "slider");
 SkyPicker::Row(1, "Speed", "speed", 0.25, 0, 3, "slider");
@@ -57,6 +58,7 @@ function SkyPicker::About(%key, %unit, %help) {
 }
 SkyPicker::About("current", 1, "Picks a sky by its number; < and > step through them.");
 SkyPicker::About("enabled", 1, "Switches the custom skies on or off; off is the map's own sky.");
+SkyPicker::About("followmap", 1, "Each map picks the HD version of its own sky, or keeps its sky if none.");
 SkyPicker::About("autocycle", 1, "Moves to the next sky every so many seconds; 0 never.");
 SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on this PC; 0 ignores it.");
 SkyPicker::About("speed", 100, "How fast the skies move; 0 holds them still.");
@@ -64,23 +66,30 @@ SkyPicker::About("horizonblend", 100, "Blends the sky into the map's fog at the 
 SkyPicker::About("skyquality", 1, "Sky resolution, percent of the screen's; lower is faster.");
 
 function SkyPicker::Text(%i) {
-	%v = MarmaladeSkies::Get($SkyPicker::Get[%i]);
-	if (%i == 0) {
+	%key = $SkyPicker::Get[%i];
+	%v = MarmaladeSkies::Get(%key);
+	if (%key == "current") {
 		if (%v == 0)
 			return "turn custom skies on first";
+		if (MarmaladeSkies::Get("mapstock") == 1) {
+			%sky = MarmaladeSkies::Get("mapsky");
+			if (%sky == "")
+				return "the map's own";
+			return "the map's own (" @ %sky @ ")";
+		}
 		return MarmaladeSkies::Get("name") @ "  (" @ %v @ " of " @ MarmaladeSkies::Get("count") @ ")";
 	}
-	if (%i == 1) {
+	if ($SkyPicker::Kind[%i] == "toggle") {
 		if (%v == 1)
 			return "on";
 		return "off";
 	}
-	if (%i == 2) {
+	if (%key == "autocycle") {
 		if (%v == 0)
 			return "never";
 		return %v @ " seconds";
 	}
-	if (%i == 6)
+	if (%key == "skyquality")
 		return %v @ " percent";
 	return floor(%v * 100 + 0.5) @ " percent";
 }
@@ -133,21 +142,24 @@ function SkyPicker::Set(%i, %v) {
 		%v = $SkyPicker::Min[%i];
 	if (%v > $SkyPicker::Max[%i])
 		%v = $SkyPicker::Max[%i];
-	if (%i == 1) {
+	%key = $SkyPicker::Get[%i];
+	if (%key == "enabled") {
 		if (%v == 1)
 			MarmaladeSkies::Enable();
 		else
 			MarmaladeSkies::Disable();
 	}
-	if (%i == 2)
+	if (%key == "followmap")
+		MarmaladeSkies::FollowMap(%v);
+	if (%key == "autocycle")
 		MarmaladeSkies::AutoCycle(%v);
-	if (%i == 3)
+	if (%key == "gain")
 		MarmaladeSkies::SetGain(%v);
-	if (%i == 4)
+	if (%key == "speed")
 		MarmaladeSkies::SetSpeed(%v);
-	if (%i == 5)
+	if (%key == "horizonblend")
 		MarmaladeSkies::SetHorizonBlend(%v);
-	if (%i == 6)
+	if (%key == "skyquality")
 		MarmaladeSkies::SetSkyQuality(%v);
 	SkyPicker::Draw();
 }
@@ -155,7 +167,7 @@ function SkyPicker::Set(%i, %v) {
 // ---- the window (t1-script-libs) ----
 
 $SkyPicker::WinW = 580;
-$SkyPicker::WinH = 212;
+$SkyPicker::WinH = 244; // the Sky tab's four lines, then the hint
 
 // One row of controls per line, made once; a tab shows its own lines.
 function SkyPicker::MakeWindow() {
