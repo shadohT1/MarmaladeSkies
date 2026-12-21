@@ -1,6 +1,7 @@
 #version 120
 // stock_mudcloudnight.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 21 18 11  (the horizon glow's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudcloudnight (King Under The Hill): a black night over a muddy world.
 // A broken band of heavy cloud from just above the horizon to about 40 degrees up, glowing a dull
 // olive gold where it thins and dark in its thick cores, black sky above it and black gaps through it;
@@ -223,7 +224,9 @@ void main() {
     // Black night, a faint muddy glow low down, and behind the band a soft warm murk 3 to 30 degrees
     // up that the far banks fade into (on black, they stood as bright fragments). The murk varies only
     // over about 20 degrees, so it has no detail to streak.
-    vec3 col = vec3(0.035, 0.028, 0.016) * exp(-max(el, 0.0) / 8.0);
+    // The glow is brighter at the horizon (moonlit: even all round), so the fog (this sky's haze tag) is
+    // the murk's colour, not black; below the horizon it dims slowly: no hard line.
+    vec3 col = vec3(0.09, 0.075, 0.045) * exp(-max(el, 0.0) / 6.0) * smoothstep(-12.0, 0.0, el);
     float mk = noise3(d * 2.5 + vec3(0.0, 0.0, 5.0), 128.0) * 0.65 + noise3(d * 5.0 + 9.0, 128.0) * 0.35;
     col += vec3(0.17, 0.14, 0.085) * smoothstep(1.0, 7.0, el) * (1.0 - smoothstep(14.0, 32.0, el))
          * smoothstep(0.25, 0.7, mk);
@@ -234,9 +237,14 @@ void main() {
     }
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-max(el, 0.0) * 0.6) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees: the far ground
+    // stands fully fogged right under the horizon, so any difference there showed as a hard line (over 6 the
+    // side away from a sunset still read as a band).
+    float fog = max(exp(-max(el, 0.0) * 0.6) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     // A fixed screen dither so the dark gradients do not band at 8 bits.
-    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    // Keyed to the view direction, not gl_FragCoord: reading the screen position kept the sky out of the plugin's
+    // cached view, so it was drawn in full every frame (about 10 ms).
+    col += (hash3(floor(d * 2048.0)) - 0.5) / 255.0;
     gl_FragColor = vec4(col, uAlpha);
 }

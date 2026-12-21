@@ -1,5 +1,6 @@
 #version 120
 // stock_lushdayclear.frag
+// MarmaladeSkies haze 202 215 224  (the clear horizon's colour: the world's fog fades into it, not the map's)
 // HD sky inspired by Tribes' lushdayclear (Fleet Command, Lotus LT, Misty Links LT, SuperCross 2): a hazy
 // summer day. Pale periwinkle blue overhead, milky toward the horizon, with thin veils of high cloud
 // made of soft rounded puffs and stray wisps between them, thin enough to see the sky through,
@@ -143,7 +144,10 @@ void main() {
     }
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-ep * 10.0) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 10.0) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }

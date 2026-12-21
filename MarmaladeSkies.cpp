@@ -467,6 +467,8 @@ struct ShaderEntry : ShaderProgram {
 	bool project2D;
 	bool useViewCache; // pure 3D vRay shader, safe to render rate-limited and reproject
 	int viewQuality;   // "MarmaladeSkies quality N" in the source: percent for soft skies, 0 = 100
+	bool hasHaze;      // "MarmaladeSkies haze r g b" in the source: the sky's own horizon colour, for the fog
+	float haze[3];
 	std::vector<ToyPass> passes; // empty for ordinary .frag files
 	int width, height;
 	bool worldSky;
@@ -510,6 +512,7 @@ static std::string gMapSkyName;         // e.g. "litesky", for Info and the pick
 // Map haze/fog state
 static float gMapHaze[3] = { 0.05f, 0.06f, 0.10f };
 static bool gCustomHazeOn = false;
+static bool gMapHazeOnly = false; // SetHaze(map): ignore the skies' own horizon colours
 static float gCustomHaze[3] = { 0.04f, 0.03f, 0.08f };
 
 static HGLRC gLastCtx = NULL;
@@ -941,6 +944,16 @@ static void scanShaderDir(const char* dir, const char* namePrefix) {
 		size_t tag = src.find(QUALITY_TAG);
 		if (tag != std::string::npos)
 			entry.viewQuality = clampQuality((float)atoi(src.c_str() + tag + sizeof(QUALITY_TAG) - 1));
+		static const char HAZE_TAG[] = "MarmaladeSkies haze ";
+		tag = src.find(HAZE_TAG);
+		int hr = 0, hg = 0, hb = 0;
+		if (tag != std::string::npos &&
+			sscanf_s(src.c_str() + tag + sizeof(HAZE_TAG) - 1, "%d %d %d", &hr, &hg, &hb) == 3) {
+			entry.hasHaze = true;
+			entry.haze[0] = (float)(hr < 0 ? 0 : (hr > 255 ? 255 : hr)) / 255.0f;
+			entry.haze[1] = (float)(hg < 0 ? 0 : (hg > 255 ? 255 : hg)) / 255.0f;
+			entry.haze[2] = (float)(hb < 0 ? 0 : (hb > 255 ? 255 : hb)) / 255.0f;
+		}
 		gShaders.push_back(entry);
 	}
 }
@@ -1643,12 +1656,30 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 	if (advanced && frame < INT_MAX) ++frame;
 }
 
+// The fog colour for the sky and the world: SetHaze's, else the sky's own (blended through a crossfade so the fog
+// never jumps), else the map's. Returns false when it is just the map's, which then needs no writing back.
+static bool activeHazeColor(float out[3]) {
+	if (gCustomHazeOn) { memcpy(out, gCustomHaze, sizeof(gCustomHaze)); return true; }
+	const float* cur = gMapHaze;
+	const float* prev = gMapHaze;
+	if (!gMapHazeOnly && gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size() &&
+		gShaders[gCurrentShader].hasHaze)
+		cur = gShaders[gCurrentShader].haze;
+	if (!gMapHazeOnly && gFadeT < 1.0f && gPrevShader >= 0 && gPrevShader < (int)gShaders.size() &&
+		gShaders[gPrevShader].hasHaze)
+		prev = gShaders[gPrevShader].haze;
+	const float t = gFadeT < 1.0f ? (gFadeT < 0.0f ? 0.0f : gFadeT) : 1.0f;
+	for (int i = 0; i < 3; ++i) out[i] = prev[i] + (cur[i] - prev[i]) * t;
+	return cur != gMapHaze || prev != gMapHaze;
+}
+
 static void renderMarmaladeSkies(char* camera) {
 	// Perspective camera only (type == 0 at +0x04; 1 is ortho commander map)
 	if (!camera || *(int*)(camera + 0x04) != 0) return;
 	if (!ensureGLReady()) return;
 
-	const float* activeHaze = gCustomHazeOn ? gCustomHaze : gMapHaze;
+	float activeHaze[3];
+	activeHazeColor(activeHaze);
 
 	// Read TS::Camera fields (verified against Tribes 1.40 buildProjectionMatrix & screenToWorldRay)
 	const float* m = (const float*)(camera + 0x74);
@@ -1941,7 +1972,8 @@ static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 	}
 	if (gFollowMap) followMapSky(self);
 	if (gMapStock) return; // the map's own sky, untouched
-	if (gCustomHazeOn) setSurfaceHazeColor(surface, gCustomHaze);
+	float haze[3];
+	if (activeHazeColor(haze)) setSurfaceHazeColor(surface, haze);
 	renderMarmaladeSkies(camera);
 }
 
@@ -2149,8 +2181,14 @@ static const char* __cdecl cmdSetHorizonBlend(void*, int, int argc, const char**
 static int clamp255(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
 
 static const char* __cdecl cmdSetHaze(void*, int, int argc, const char** argv) {
+	if (argc == 2 && !_stricmp(argv[1], "map")) {
+		gCustomHazeOn = false;
+		gMapHazeOnly = true;
+		print("MarmaladeSkies: fog/haze = the map's own");
+		return "True";
+	}
 	if (argc != 4) {
-		print("MarmaladeSkies::SetHaze(r, g, b)  (0..255)");
+		print("MarmaladeSkies::SetHaze(r, g, b)  (0..255), or SetHaze(map) for the map's own fog colour");
 		return "False";
 	}
 	gCustomHaze[0] = (float)clamp255(atoi(argv[1])) / 255.0f;
@@ -2165,7 +2203,8 @@ static const char* __cdecl cmdSetHaze(void*, int, int argc, const char** argv) {
 
 static const char* __cdecl cmdResetHaze(void*, int, int, const char**) {
 	gCustomHazeOn = false;
-	print("MarmaladeSkies: using map fog/haze on the next sky render");
+	gMapHazeOnly = false;
+	print("MarmaladeSkies: fog/haze = each sky's own horizon colour (the map's for skies without one)");
 	return "True";
 }
 
@@ -2325,6 +2364,7 @@ static void resetPrefsToDefaults() {
 	gAutoCycleSec = 0.0f;
 	gAutoCycleAccum = 0.0f;
 	gCustomHazeOn = false;
+	gMapHazeOnly = false;
 	gCustomHaze[0] = 0.04f;
 	gCustomHaze[1] = 0.03f;
 	gCustomHaze[2] = 0.08f;
@@ -2398,8 +2438,13 @@ static bool applyPrefEntries(const std::map<std::string, std::string>& rawEntrie
 	it = kv.find("haze");
 	if (it != kv.end()) {
 		std::string h = lowerAsciiStr(it->second);
-		if (h == "map" || h == "default" || h == "reset" || h == "off" || h == "none") {
+		if (h == "map" || h == "off" || h == "none") {
 			gCustomHazeOn = false;
+			gMapHazeOnly = true;
+			anyApplied = true;
+		} else if (h == "sky" || h == "default" || h == "reset") {
+			gCustomHazeOn = false;
+			gMapHazeOnly = false;
 			anyApplied = true;
 		} else {
 			for (char& c : h) { if (c == ',') c = ' '; }
@@ -2528,6 +2573,8 @@ static bool savePrefsToFile(const std::string& path) {
 			clamp255((int)(gCustomHaze[0] * 255.0f + 0.5f)),
 			clamp255((int)(gCustomHaze[1] * 255.0f + 0.5f)),
 			clamp255((int)(gCustomHaze[2] * 255.0f + 0.5f)));
+	} else if (gMapHazeOnly) {
+		fprintf(fp, "Haze=map\n");
 	}
 	if (fabsf(gGain - 1.0f) > 1e-3f) fprintf(fp, "Gain=%.2f\n", gGain);
 	if (fabsf(gSpeed - 1.0f) > 1e-3f) fprintf(fp, "Speed=%.2f\n", gSpeed);

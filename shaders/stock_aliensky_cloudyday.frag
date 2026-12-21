@@ -1,6 +1,7 @@
 #version 120
 // stock_aliensky_cloudyday.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 217 210 185  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' aliensky_cloudyday (alienWorld, 6 maps): a dark, broken deck that ends several
 // kilometres off, so a low sun shines in under its edge: a bright warm break over a tan horizon, pale blue
 // gaps with sunlit edges, and thinner, brighter cloud toward the break.
@@ -188,7 +189,10 @@ void main() {
     }
 
     // Horizon fog, kept to the last few degrees: the break sits just above it.
-    float fog = exp(-ep * 14.0) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 14.0) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }

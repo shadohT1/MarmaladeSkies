@@ -1,6 +1,7 @@
 #version 120
 // stock_marsdaycloud.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 225 191 139  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' marsdaycloud (marsWorld, 5 maps): a warm butterscotch Mars day under a
 // broken deck of low stratocumulus. Large flat-based heaps merge into masses with cracks of sky between
 // them; the high sun lights their tops cream and leaves their undersides ochre, and toward the horizon
@@ -246,7 +247,10 @@ void main() {
     }
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-ep * 10.0) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 10.0) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }

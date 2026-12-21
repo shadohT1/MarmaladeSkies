@@ -1,6 +1,7 @@
 #version 120
 // stock_marsdusk.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 45 29 16  (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' marsdusk (Strung Out): a smoky Mars dusk. A broken deck of grey-brown
 // cloud covers the sky; low in the south-east the sun breaks through in a bright cream glow, its light
 // silvering the edges round it, and the far side glows orange-brown. Black below the deck's far edge.
@@ -148,6 +149,11 @@ void main() {
     float mu = dot(d, sunDir);
     float ang = degrees(acos(clamp(mu, -1.0, 1.0)));
     float away = smoothstep(0.3, 2.4, abs(dh));     // 0 toward the sun, 1 facing away
+    // The dusk murk the far deck sinks into and the horizon fades to: dark, warm cream toward the sun, a
+    // faint orange afterglow on the far side. The fog (this sky's haze tag) is its average; it was black
+    // here, which left the fog black under a sunlit sky.
+    vec3 murk = vec3(0.03, 0.025, 0.022) + vec3(0.30, 0.20, 0.11) * pow(0.5 + 0.5 * cos(dh), 3.0)
+              + vec3(0.09, 0.045, 0.014) * away;
 
     // The sky behind the deck: dark smoke grey, a cream glow round the hidden sun, warmer low down.
     vec3 col = mix(vec3(0.045, 0.04, 0.038), vec3(0.02, 0.018, 0.018), smoothstep(10.0, 50.0, el));
@@ -219,17 +225,22 @@ void main() {
         float peak = max(cloud.r, max(cloud.g, cloud.b));
         cloud *= (peak > 0.9) ? (0.9 + (peak - 0.9) / (1.0 + (peak - 0.9) * 4.0)) / peak : 1.0;
         // Far parts of the deck sink into the dusk murk.
-        cloud = mix(vec3(0.04, 0.035, 0.035), cloud, exp(-t0 / 14.0));
+        cloud = mix(murk, cloud, exp(-t0 / 14.0));
         col = mix(col, cloud, cover);
     }
 
-    // Black murk below the deck's far edge.
-    col = mix(vec3(0.015, 0.012, 0.012), col, smoothstep(2.0, 11.0, el));
+    // The murk below the deck's far edge; below the horizon it dims slowly: no hard line.
+    col = mix(murk * smoothstep(-12.0, 0.0, el), col, smoothstep(2.0, 11.0, el));
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-max(el, 0.0) * 0.6) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees: the far ground
+    // stands fully fogged right under the horizon, so any difference there showed as a hard line (over 6 the
+    // side away from a sunset still read as a band).
+    float fog = max(exp(-max(el, 0.0) * 0.6) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     // A fixed screen dither so the dark gradients do not band at 8 bits.
-    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    // Keyed to the view direction, not gl_FragCoord: reading the screen position kept the sky out of the plugin's
+    // cached view, so it was drawn in full every frame (about 10 ms).
+    col += (hash3(floor(d * 2048.0)) - 0.5) / 255.0;
     gl_FragColor = vec4(col, uAlpha);
 }
