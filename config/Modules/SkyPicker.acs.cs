@@ -256,25 +256,21 @@ function SkyPicker::MakeWindow() {
 			HudButton::onClick(%b, "SkyPicker::Flip", %i);
 		}
 		else {
-			// the stock slider art draws its + end on black and its - end clear: a black track under it matches them
-			%back = newObject("SkyPickerSB" @ %i, FearGui::FGControl, 190, %y, 250, 17);
-			HudKit::addChild("SkyPickerWin", "SkyPickerSB" @ %i);
-			%back.opaque = "True";
-			%back.fillColor = "0 0 0";
-			// Inactive sliders draw no knob, and nothing can lie on the track (a control made later takes the
-			// clicks on the part it covers), so an accent line under the track shows the value (PlaceMark).
-			SkyPicker::Fill("SkyPickerM" @ %i, 206, %y + 18, 2, 3, $SkyPicker::Accent);
-			%s = newObject("SkyPickerS" @ %i, FearGui::FGSlider, 190, %y, 250, 17);
-			HudKit::addChild("SkyPickerWin", "SkyPickerS" @ %i);
-			%s.minVal = "0";
-			%s.maxVal = "1";
-			%s.numDiscreteValues = "0";
-			%s.consoleCommand = "SkyPicker::Slide(" @ %i @ ");";
-			// Inactive: the game lets the arrow keys move keyboard focus between the active controls on screen,
-			// like Tab, and a control with the focus takes every key, so no key map, the menu's included, sees one.
-			// An inactive slider still clicks and drags.
-			%s.active = "False";
-			FGSlider::setDiscretePositions("SkyPickerS" @ %i, 0);
+			// t1-script-libs' HudSlider draws its own track, bar and knob and never takes the keyboard (the game's
+			// FGSlider took every key once an arrow moved the focus to it). Its number is hidden: the label after it
+			// shows the value in the line's units. The steps are the line's (Slide), not whole numbers.
+			%s = Obj::named("SkyPickerS" @ %i, "HudSlider", %p, 190, %y, 250, $SkyPicker::Min[%i] @ " " @ $SkyPicker::Max[%i]);
+			$SkyPicker::Slider[%i] = %s;
+			Obj::set(%s, "whole", 0);
+			HudSlider::onChange(%s, "SkyPicker::Slide", %i);
+			%c = Control::getId("SkyPickerS" @ %i @ "T");
+			%c.fillColor = $SkyPicker::Button;
+			%c.borderColor = $SkyPicker::BoxEdge;
+			Control::getId("SkyPickerS" @ %i @ "F").fillColor = $SkyPicker::Accent;
+			%c = Control::getId("SkyPickerS" @ %i @ "K");
+			%c.fillColor = $SkyPicker::Accent;
+			%c.borderColor = $SkyPicker::BoxEdge;
+			Control::setVisible("SkyPickerS" @ %i @ "V", false);
 			Obj::named("SkyPickerV" @ %i, "HudLabel", %p, 456, %y, %w - 476, 18);
 		}
 	}
@@ -325,7 +321,12 @@ function SkyPicker::RowControls(%i) {
 		return "SkyPickerL" @ %i @ %z @ " SkyPickerPA" @ %i @ " SkyPickerNA" @ %i @ " SkyPickerV" @ %i @ " SkyPickerPrev" @ %i @ " SkyPickerPrev" @ %i @ "T SkyPickerNext" @ %i @ " SkyPickerNext" @ %i @ "T";
 	if (%kind == "toggle")
 		return "SkyPickerL" @ %i @ %z @ " SkyPickerCB" @ %i @ " SkyPickerCI" @ %i @ " SkyPickerBox" @ %i @ " SkyPickerBox" @ %i @ "T";
-	return "SkyPickerL" @ %i @ %z @ " SkyPickerSB" @ %i @ " SkyPickerS" @ %i @ " SkyPickerM" @ %i @ " SkyPickerV" @ %i;
+	// the slider's track, bar, knob, grab handle and click strips (its own number, V, stays hidden)
+	%s = "SkyPickerS" @ %i;
+	%names = "SkyPickerL" @ %i @ %z @ " " @ %s @ "T " @ %s @ "F " @ %s @ "K " @ %s @ "G SkyPickerV" @ %i;
+	for (%k = Obj::get($SkyPicker::Slider[%i], "n") - 1; %k >= 0; %k--)
+		%names = %names @ " " @ %s @ "C" @ %k;
+	return %names;
 }
 
 function SkyPicker::ShowTab(%t) {
@@ -337,11 +338,16 @@ function SkyPicker::ShowTab(%t) {
 		%on = $SkyPicker::RowTab[%i] == %t;
 		if (%on && %first == -1)
 			%first = %i;
-		%names = SkyPicker::RowControls(%i);
+		// made once: a slider's list is long, and the keys call this on every press
+		if ($SkyPicker::Names[%i] == "")
+			$SkyPicker::Names[%i] = SkyPicker::RowControls(%i);
+		%names = $SkyPicker::Names[%i];
 		for (%k = 0; getWord(%names, %k) != -1; %k++)
 			Control::setVisible(getWord(%names, %k), %on);
-		if ($SkyPicker::Kind[%i] == "slider")
+		if ($SkyPicker::Kind[%i] == "slider") {
+			Control::setVisible("SkyPickerS" @ %i @ "V", false); // minimizing showed it again
 			SkyPicker::PlaceSlider(%i);
+		}
 	}
 	if ($SkyPicker::RowTab[$SkyPicker::Line] != %t)
 		$SkyPicker::Line = %first;
@@ -448,43 +454,23 @@ function SkyPicker::DrawRow(%i) {
 	}
 }
 
-// Sliders are only placed here (opening, a tab, the keys), never by the redraw, so a drag is not fought.
-function SkyPicker::PlaceSliders() {
-	for (%i = 0; %i < $SkyPicker::Rows; %i++)
-		if ($SkyPicker::Kind[%i] == "slider")
-			SkyPicker::PlaceSlider(%i);
-}
-
+// Sliders are only placed here (opening, a tab, the keys), never by the redraw or a drag, so a drag is not fought.
 function SkyPicker::PlaceSlider(%i) {
-	%v = MarmaladeSkies::Get($SkyPicker::Get[%i]);
-	Control::setValue("SkyPickerS" @ %i, (%v - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]));
-	SkyPicker::PlaceMark(%i);
-}
-// The value line under slider %i: from the - end to the value, along the track between the slider's ends.
-function SkyPicker::PlaceMark(%i) {
-	if (!$SkyPicker::Window || $SkyPicker::Kind[%i] != "slider")
-		return;
-	%f = (MarmaladeSkies::Get($SkyPicker::Get[%i]) - $SkyPicker::Min[%i]) / ($SkyPicker::Max[%i] - $SkyPicker::Min[%i]);
-	if (%f < 0)
-		%f = 0;
-	if (%f > 1)
-		%f = 1;
-	%m = Control::getId("SkyPickerM" @ %i);
-	%m.extent = (floor(%f * 218) + 2) @ " 3";
+	if ($SkyPicker::Window)
+		HudSlider::set($SkyPicker::Slider[%i], MarmaladeSkies::Get($SkyPicker::Get[%i]));
 }
 
-// A slider moved: its 0 to 1 position, to the line's steps.
-function SkyPicker::Slide(%i) {
+// A slider was dragged or clicked to %v: to the line's steps. The knob stays where the mouse put it.
+function SkyPicker::Slide(%i, %v) {
 	$SkyPicker::Fresh = false;
 	%min = $SkyPicker::Min[%i];
 	%step = $SkyPicker::Step[%i];
-	%v = %min + floor(Control::getValue("SkyPickerS" @ %i) * ($SkyPicker::Max[%i] - %min) / %step + 0.5) * %step;
+	%v = %min + floor((%v - %min) / %step + 0.5) * %step;
 	$SkyPicker::Line = %i;
 	if (%v != MarmaladeSkies::Get($SkyPicker::Get[%i]))
 		SkyPicker::Set(%i, %v);
 	else
 		SkyPicker::Draw();
-	SkyPicker::PlaceMark(%i);
 }
 
 function SkyPicker::Flip(%i) {
@@ -532,14 +518,13 @@ function SkyPicker::Open() {
 	}
 	pushActionMap("skypicker.sae");
 	if ($SkyPicker::Window) {
-		HudPanel::expand($SkyPicker::Panel);
+		// expanding shows every control of every tab: only a minimized window needs it
+		if (Obj::get($SkyPicker::Panel, "collapsed") == 1)
+			HudPanel::expand($SkyPicker::Panel);
 		HudPanel::show($SkyPicker::Panel);
 		$SkyPicker::Fresh = true; // the keys first
 		SkyPicker::ShowTab($SkyPicker::RowTab[$SkyPicker::Line]);
 		cursorOn(MainWindow);
-	// A new slider's track length is only known once it has been drawn (FGSlider::onPreRender sets it; onAdd
-	// runs before the size is applied), so a value set before that sits at the left end: set them again.
-		schedule("SkyPicker::PlaceSliders();", 0.1);
 	}
 	else
 		Control::setVisible("SkyPicker::Hud", true);
@@ -635,7 +620,7 @@ function SkyPicker::Init() {
 	if (!isFunction("import") && isFile("config\\libs\\lib.cs"))
 		exec("libs\\lib.cs");
 	if (isFunction("import"))
-		$SkyPicker::Window = import("std.hud");
+		$SkyPicker::Window = import("std.hud") && isFunction("HudSlider::init"); // std.hud 1.8 or newer
 	if (!$SkyPicker::Window) {
 		Hud::New::Shaded("SkyPicker::Hud", 0, 0, $SkyPicker::W, $SkyPicker::H, SkyPicker::Wake, SkyPicker::Close);
 		Control::setVisible("SkyPicker::Hud", false);

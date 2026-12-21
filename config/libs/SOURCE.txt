@@ -1,4 +1,6 @@
 These files come from t1-script-libs (https://github.com/tr1bes/t1-script-libs),
-commit c8f464fa2c41179dddec2340b1adf282a22c49d8, unchanged, under its MIT licence (LICENSE).
+commit f91c740978f13c31efb2b8c31e241b75c08ac40e, under its MIT licence (LICENSE).
+One change: std.hud\hud.cs HudSlider::tick skips its pass over the sliders while the mouse cursor is off,
+so closed menus cost nothing in play (marked "MarmaladeSkies/TangerineTrees patch").
 Only the parts the in-game menu window needs: lib.cs, std.class, std.textfit and std.hud.
 A full t1-script-libs install in config\libs replaces them safely.
