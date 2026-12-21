@@ -1,6 +1,7 @@
 #version 120
 // stock_nitesky.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 37 6 2  (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' nitesky (Temple of Doom): a huge yellow sun with a red top setting into
 // a black horizon, long glowing streaks either side, and big heaps of cloud lit red from below all
 // round the horizon except straight away from the sun.
@@ -275,13 +276,22 @@ void main() {
         col = mix(col, cloud, cover);
     }
 
-    // The horizon is black below the sun's foot (about 5 degrees up): sky, sun and cloud fade out.
-    col *= smoothstep(3.2, 5.4, el);
+    // Below the sun's foot (about 5 degrees up) sky, sun and cloud fade into a deep red afterglow on the
+    // horizon, strong under the sun and dim round the sides, so the fog (this sky's haze tag, the glow's
+    // average) is not black under the setting sun. Below the horizon it dims slowly: no hard line.
+    vec3 glowH = (vec3(0.40, 0.07, 0.02) * toSun + vec3(0.09, 0.012, 0.006) * round * round + vec3(0.012, 0.002, 0.001))
+               * smoothstep(-12.0, 0.0, el);
+    col = mix(glowH, col, smoothstep(3.2, 5.4, el));
 
     // Horizon fog: the map's own haze in the last degree.
-    float fog = exp(-max(el, 0.0) * 1.5) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees: the far ground
+    // stands fully fogged right under the horizon, so any difference there showed as a hard line (over 6 the
+    // side away from a sunset still read as a band).
+    float fog = max(exp(-max(el, 0.0) * 1.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     // A fixed screen dither so the dark red gradients do not band at 8 bits.
-    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    // Keyed to the view direction, not gl_FragCoord: reading the screen position kept the sky out of the plugin's
+    // cached view, so it was drawn in full every frame (about 10 ms).
+    col += (hash3(floor(d * 2048.0)) - 0.5) / 255.0;
     gl_FragColor = vec4(col, uAlpha);
 }

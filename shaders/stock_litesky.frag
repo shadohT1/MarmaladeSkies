@@ -1,6 +1,7 @@
 #version 120
 // stock_litesky.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 192 214 212  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' litesky (lushWorld, 29 maps): a pale teal day with a broken stratocumulus deck,
 // marched as a volume (sunlit tops, grey bases, rows thinning into haze at the horizon).
 // Original work for MarmaladeSkies; only the stock sky's palette is borrowed.
@@ -39,7 +40,14 @@ float noise3(vec3 x, float per) {
 
 // Cloud density at p (km). Cheap shape first; the billow detail only where there is cloud.
 // detail < 0: shape only (light samples). 0: billows. Up to 1: plus finer octaves, for clouds near the camera.
-float density(vec3 p, vec3 wind, float detail) {
+// A noise octave of cell size c (km), faded to its mean where one pixel covers more than about a cell (fp, km). Near
+// the horizon a pixel spans hundreds of metres of deck, and billows finer than that aliased into torn streaks that
+// crawled as the clouds moved. The fade starts late, so the lumps the user accepted stay wherever they can show.
+float lod(float n, float c, float fp) {
+    return mix(0.5, n, 1.0 - smoothstep(0.5, 2.0, fp / c));
+}
+
+float density(vec3 p, vec3 wind, float detail, float fp) {
     float h = (p.z - BASE_KM) / THICK_KM;
     if (h < 0.0 || h > 1.0) return 0.0;
     vec3 q = p * vec3(0.27, 0.27, 0.4) + wind; // the same both ways: a stretch shows as streaks at 120 deg FOV
@@ -48,12 +56,16 @@ float density(vec3 p, vec3 wind, float detail) {
                + 0.15 * noise3(q * 4.0 + vec3(2.3, 7.9, 1.1), PER * 4.0);
     // Flat bases, rounded tops: higher in the deck needs denser cloud.
     float d = base - (1.0 - COVER) - h * 0.28 - (1.0 - smoothstep(0.0, 0.12, h)) * 0.25;
-    if (d <= 0.0 || detail < 0.0) return clamp(d * 6.0, 0.0, 1.0);
+    // The billows below can add up to about 0.17, so they are skipped only where they cannot reach 0: skipping
+    // them from d <= 0 made density jump from 0 to full there, and drifting edges popped in game.
+    if (d <= -0.17 || detail < 0.0) return clamp(d * 6.0, 0.0, 1.0);
     vec3 r = q * 16.0 + wind * 16.0; // billows move twice as fast as the deck: they churn
-    float billow = 0.6 * noise3(r, PER * 16.0) + 0.4 * noise3(r * 2.0 + vec3(3.7, 9.2, 4.4), PER * 32.0);
+    const float CELL = 1.0 / (0.27 * 16.0); // one billow cell, km (~230 m)
+    float billow = 0.6 * lod(noise3(r, PER * 16.0), CELL, fp)
+                 + 0.4 * lod(noise3(r * 2.0 + vec3(3.7, 9.2, 4.4), PER * 32.0), CELL * 0.5, fp);
     if (detail > 0.0) // ~60 m and ~30 m lumps; still powers of two, so they wrap with the wind too
-        billow += detail * (0.6 * noise3(r * 4.0 + vec3(8.3, 2.9, 6.1), PER * 64.0)
-                          + 0.4 * noise3(r * 8.0 + vec3(1.9, 5.5, 7.7), PER * 128.0) - 0.5) * 0.5;
+        billow += detail * (0.6 * lod(noise3(r * 4.0 + vec3(8.3, 2.9, 6.1), PER * 64.0), CELL * 0.25, fp)
+                          + 0.4 * lod(noise3(r * 8.0 + vec3(1.9, 5.5, 7.7), PER * 128.0), CELL * 0.125, fp) - 0.5) * 0.5;
     // Billows cut into the shape; the steep ramp keeps their edges crisp.
     d -= (billow - 0.3) * 0.3;
     return clamp(d * 12.0, 0.0, 1.0);
@@ -93,13 +105,21 @@ void main() {
         vec3 ambBase = vec3(0.22, 0.28, 0.30); // teal slate lives in the shadows
         float T = 1.0;
         vec3 light = vec3(0.0);
+        // One pixel's footprint on the deck per km of distance, stretched part way (square root) toward the grazing angle's
+        // full stretch. The angle is fixed (two centre pixels of 1920 px at 120 deg FOV; the user checked it at full
+        // resolution, where the torn streaks near the horizon stayed gone): measured with fwidth it
+        // followed the cached view, which widens while the player turns, and the screen position (corners cover less), so
+        // the whole sky's detail shimmered in play. Other resolutions, FOVs or qualities get a stable but mis-sized fade.
+        const float PIX = 0.0051;
+        float pa = PIX / sqrt(max(d.z, 0.02));
         for (int i = 0; i < STEPS; i++) {
             vec3 p = d * t;
-            float den = density(p, wind, clamp(1.6 - t * 0.25, 0.0, 1.0)); // fine lumps within ~4-6 km
+            float fp = t * pa;
+            float den = density(p, wind, clamp(1.6 - t * 0.25, 0.0, 1.0), fp); // fine lumps within ~4-6 km
             if (den > 0.005) {
                 // The nearest light sample carries the billows, so shadows (and the bases) get fine structure.
-                float od = density(p + sun * 0.06, wind, 0.0);
-                for (int j = 1; j < 3; j++) od += density(p + sun * (0.12 + 0.28 * float(j)), wind, -1.0);
+                float od = density(p + sun * 0.06, wind, 0.0, fp);
+                for (int j = 1; j < 3; j++) od += density(p + sun * (0.12 + 0.28 * float(j)), wind, -1.0, fp);
                 // Multiple scattering, approximated by octaves that see less shadow and a flatter phase.
                 float tau = od * SIGMA * 0.30;
                 float sunLight = exp(-tau) * phase + 0.7 * exp(-tau * 0.4) * mix(1.0, phase, 0.5)
@@ -122,7 +142,10 @@ void main() {
         col = mix(sky, cloud, cover * mix(0.7, 1.0, fade));
     }
 
-    float fog = exp(-ep * 6.5) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }

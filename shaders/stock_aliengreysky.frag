@@ -1,6 +1,7 @@
 #version 120
 // stock_aliengreysky.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 112 124 109  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' aliengreysky: a grey alien overcast. A closed deck of heavy cloud over the
 // whole sky, slate teal overhead, lightening to a pale sage band of distant glow near the horizon.
 // Original work for MarmaladeSkies; only the stock sky's palette and layout are borrowed. No stock map
@@ -231,9 +232,14 @@ void main() {
     }
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-max(el, 0.0) * 0.6) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees: the far ground
+    // stands fully fogged right under the horizon, so any difference there showed as a hard line (over 6 the
+    // side away from a sunset still read as a band).
+    float fog = max(exp(-max(el, 0.0) * 0.6) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     // A fixed screen dither so the dark gradients do not band at 8 bits.
-    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    // Keyed to the view direction, not gl_FragCoord: reading the screen position kept the sky out of the plugin's
+    // cached view, so it was drawn in full every frame (about 10 ms).
+    col += (hash3(floor(d * 2048.0)) - 0.5) / 255.0;
     gl_FragColor = vec4(col, uAlpha);
 }

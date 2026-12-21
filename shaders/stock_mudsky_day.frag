@@ -1,6 +1,7 @@
 #version 120
 // stock_mudsky_day.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 214 188 143  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudsky_day (mudWorld, 6 maps): a hazy khaki-yellow alien sky, paler and warmer
 // toward the horizon. A thin, broken deck of altocumulus: small puffs of about one size, set in soft rows
 // across the wind and packing together toward the horizon, tinted by the dust they are seen through. Above
@@ -234,7 +235,10 @@ void main() {
     }
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-ep * 12.0) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 12.0) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }

@@ -1,6 +1,7 @@
 #version 120
 // stock_lushsky_night.frag
-// MarmaladeSkies quality 50  (soft volumetric clouds: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 62 17 2 (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' lushsky_night (Reliquary): the last of a sunset under broken cloud. Black
 // night above; heaps from low down to about 45 degrees up, lit gold on the side toward the sun in the
 // west and dark brown away from it, orange-red low down, against a gold-to-red afterglow low in the
@@ -225,26 +226,32 @@ void main() {
     float pix = max(length(fwidth(d)), 1e-4);   // radians per pixel
     float el = degrees(asin(clamp(d.z, -1.0, 1.0)));
 
-    // Black night, and behind the low cloud the sunset's afterglow: a gold-to-red core low in the west
-    // and a dim red round the rest of the low sky, for the far banks to stand dark against. It varies
-    // only over tens of degrees, so it has no detail to streak.
+    // Black night, and behind the low cloud the sunset's afterglow down to the horizon: a gold-to-red core
+    // in the west and a dim red round the rest, for the far banks to stand dark against. The fog (this
+    // sky's haze tag) is the glow's average at the horizon. It sank to black there while the fog was the
+    // map's grey (a band of glow down to the ground stood as a hard line), which left the fog black under
+    // a sunlit sky. It varies only over tens of degrees, so it has no detail to streak.
     float west = 0.5 + 0.5 * dot(normalize(d.xy + vec2(1e-4, 0.0)), SUN_H);
-    float core = pow(west, 6.0) * smoothstep(1.0, 8.0, el) * (1.0 - smoothstep(12.0, 32.0, el));
+    float core = pow(west, 6.0) * (1.0 - smoothstep(12.0, 32.0, el));
     vec3 col = mix(vec3(0.55, 0.16, 0.02), vec3(0.85, 0.48, 0.12), smoothstep(6.0, 20.0, el)) * core
-             + vec3(0.12, 0.03, 0.005) * smoothstep(1.0, 6.0, el) * (1.0 - smoothstep(10.0, 26.0, el));
+             + vec3(0.12, 0.03, 0.005) * (1.0 - smoothstep(10.0, 26.0, el));
     if (d.z > 0.01) {
-        // 8 m/s; wraps after 32000 s.
+        // 8 m/s; wraps after 32000 s. The farthest banks thin into the glow over the last degrees.
         vec4 c = marchDeck(d, pix, dot(d, SUN_DIR), mod(iTime * 0.008, WRAP_KM));
-        col = mix(col, c.rgb, c.a * smoothstep(1.0, 4.0, el));
+        col = mix(col, c.rgb, c.a * smoothstep(1.0, 7.0, el));
     }
-    // Sky and cloud sink to black over the last few degrees, as in the stock sky (stock_alienight: a
-    // band of glow down to the ground stood as a hard line along the horizon in game).
-    col *= smoothstep(0.0, 5.0, el);
+    // Below the horizon the glow dims slowly, so the line is soft where no ground covers it.
+    col *= smoothstep(-12.0, 0.0, el);
 
     // Horizon fog: the map's own haze in the last few degrees.
-    float fog = exp(-max(el, 0.0) * 0.6) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees: the far ground
+    // stands fully fogged right under the horizon, so any difference there showed as a hard line (over 6 the
+    // side away from a sunset still read as a band).
+    float fog = max(exp(-max(el, 0.0) * 0.6) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     // A fixed screen dither so the dark gradients do not band at 8 bits.
-    col += (hash3(vec3(gl_FragCoord.xy, 1.0)) - 0.5) / 255.0;
+    // Keyed to the view direction, not gl_FragCoord: reading the screen position kept the sky out of the plugin's
+    // cached view, so it was drawn in full every frame (about 10 ms).
+    col += (hash3(floor(d * 2048.0)) - 0.5) / 255.0;
     gl_FragColor = vec4(col, uAlpha);
 }

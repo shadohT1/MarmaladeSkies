@@ -1,6 +1,7 @@
 #version 120
 // stock_icenitesky.frag
-// MarmaladeSkies quality 50  (soft aurora: drawn at half the screen resolution, then smoothed)
+// MarmaladeSkies haze 13 31 44  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// Drawn at full resolution: at half, the fine detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' icenitesky (Acrophobia, Northern Lights, Dark Aurora, Night Slide): a
 // clear polar night, deep navy overhead and
 // teal near the horizon, with stars, and aurora curtains winding across it. Each curtain is a thin
@@ -178,7 +179,10 @@ void main() {
         col += vec3(1.0) - exp(-light);
     }
 
-    float fog = exp(-ep * 14.0) * uHorizonBlend;
+    // At the horizon itself the sky is the fog's colour, fading to its own over 12 degrees (d.z 0.208): the far
+    // ground stands fully fogged right under the horizon, so any difference there showed as a hard line (over
+    // 6 the side away from a sunset still read as a band).
+    float fog = max(exp(-ep * 14.0) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
     gl_FragColor = vec4(col, uAlpha);
 }
