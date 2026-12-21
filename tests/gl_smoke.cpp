@@ -764,8 +764,10 @@ int main(int argc, char** argv) {
 
 		SkyLightingInfo li;
 		li.size = sizeof(li);
+		char easeSkyA[8] = {};
 		gEnabled = true; gMapStock = false;
 		gCurrentShader = lite; gPrevShader = -1; gFadeT = 1.0f;
+		stepLightStrength(0.50f, true, easeSkyA);
 		require(MarmaladeSkies_GetLighting(&li) == 1 && li.active == 1 && fabsf(li.weight - 1.0f) < 1e-4f &&
 			fabsf(li.sunColor[0] - 184.0f / 255.0f) < 1e-4f && fabsf(li.ambientColor[2] - 71.0f / 255.0f) < 1e-4f,
 			"stock_litesky lighting exported");
@@ -777,27 +779,81 @@ int main(int argc, char** argv) {
 			fabsf(li.sunColor[2] - (170.0f + 36.0f) * 0.5f / 255.0f) < 1e-4f,
 			"lighting blends across two tagged skies");
 
+		// Sky lighting: easing from 0 on a new map sky (fake sky object).
+		char easeSkyC[8] = {};
+		gCurrentShader = lush; gPrevShader = -1; gFadeT = 1.0f;
+		stepLightStrength(0.0f, true, easeSkyC);
+		require(gLightStrengthApplied == 0.0f && MarmaladeSkies_GetLighting(&li) == 0,
+			"new map sky starts lighting at 0 before easing in");
+		stepLightStrength(0.25f, true, easeSkyC);
+		require(fabsf(gLightStrengthApplied - 0.5f) < 1e-4f && MarmaladeSkies_GetLighting(&li) == 1 &&
+			fabsf(li.weight - 0.5f) < 1e-4f,
+			"sky lighting eases to 50% after 0.25 s");
+		stepLightStrength(0.25f, true, easeSkyC);
+		require(fabsf(gLightStrengthApplied - 1.0f) < 1e-4f && MarmaladeSkies_GetLighting(&li) == 1 &&
+			fabsf(li.weight - 1.0f) < 1e-4f,
+			"sky lighting reaches 100% after 0.50 s");
+
 		// Crossfade from tagged sky to untagged sky ramps weight down.
 		gCurrentShader = plain; gPrevShader = lush; gFadeT = 0.25f;
+		stepLightStrength(0.0f, true, easeSkyC);
 		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 0.75f) < 1e-4f,
 			"lighting weight ramps down toward untagged sky");
 		gFadeT = 1.0f; gPrevShader = -1;
+		stepLightStrength(0.25f, true, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 1 && li.weight > 0.0f && li.weight < 0.75f,
+			"instant switch to untagged sky eases down instead of snapping");
+		stepLightStrength(0.30f, true, easeSkyC);
 		require(MarmaladeSkies_GetLighting(&li) == 0 && li.active == 0 && li.weight == 0.0f,
-			"untagged sky leaves lighting to the map");
+			"untagged sky finishes easing to map light");
 
-		// SetLight(map), ini round-trip, SetLight(RGB), ResetLight, disabled / mapstock.
+		// SetLightStrength scales exported weight, clamps [0,1], round-trips LightStrength=, and never touches SetLight(map).
+		gCurrentShader = lite;
+		const char* strHalf[] = { "SetLightStrength", "0.5" };
+		const char* strOver[] = { "SetLightStrength", "2.0" };
+		const char* strLow[] = { "SetLightStrength", "-1.0" };
+		const char* getStr[] = { "Get", "lightstrength" };
+		require(!strcmp(cmdSetLightStrength(NULL, 0, 2, strHalf), "True") &&
+			fabsf((float)atof(cmdGet(NULL, 0, 2, getStr)) - 0.5f) < 1e-4f,
+			"SetLightStrength(0.5) stored and returned by Get");
+		stepLightStrength(0.25f, true, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 0.5f) < 1e-4f,
+			"SetLightStrength(0.5) eases exported weight to 0.5");
+		cmdSetLightStrength(NULL, 0, 2, strOver);
+		require(fabsf(gLightStrength - 1.0f) < 1e-4f, "SetLightStrength clamps high to 1.0");
+		cmdSetLightStrength(NULL, 0, 2, strLow);
+		require(fabsf(gLightStrength - 0.0f) < 1e-4f, "SetLightStrength clamps low to 0.0");
+		stepLightStrength(0.50f, true, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 0 && li.weight == 0.0f,
+			"SetLightStrength(0) eases to map light");
+		cmdSetLightStrength(NULL, 0, 2, strHalf);
+		const std::string iniPath = "Release\\test_marmalade_light.ini";
+		require(savePrefsToFile(iniPath), "savePrefsToFile failed (lightstrength)");
+		resetPrefsToDefaults();
+		require(fabsf(gLightStrength - 1.0f) < 1e-4f && loadPrefsFromFile(iniPath) &&
+			fabsf(gLightStrength - 0.5f) < 1e-3f, "LightStrength= ini round-trip");
+		const char* strOne[] = { "SetLightStrength", "1.0" };
+		cmdSetLightStrength(NULL, 0, 2, strOne);
+		stepLightStrength(0.50f, true, easeSkyC);
+
+		// SetLight(map), slider independence, ini round-trip, SetLight(RGB), ResetLight, disabled / mapstock easing.
 		gCurrentShader = lite;
 		const char* mapArg[] = { "SetLight", "map" };
 		cmdSetLight(NULL, 0, 2, mapArg);
 		const char* getLight[] = { "Get", "light" };
+		cmdSetLightStrength(NULL, 0, 2, strHalf);
+		require(gMapLightOnly && !strcmp(cmdGet(NULL, 0, 2, getLight), "map"),
+			"SetLightStrength never clears SetLight(map)");
+		stepLightStrength(0.50f, true, easeSkyC);
 		require(MarmaladeSkies_GetLighting(&li) == 0 && !strcmp(cmdGet(NULL, 0, 2, getLight), "map"),
-			"SetLight(map) keeps the map's lighting");
-		const std::string iniPath = "Release\\test_marmalade_light.ini";
+			"SetLight(map) keeps the map's lighting after ease");
+		cmdSetLightStrength(NULL, 0, 2, strOne);
 		require(savePrefsToFile(iniPath), "savePrefsToFile failed (light)");
 		resetPrefsToDefaults();
 		require(!gMapLightOnly && loadPrefsFromFile(iniPath) && gMapLightOnly, "Light=map ini round-trip");
 		const char* customArg[] = { "SetLight", "200", "100", "50", "40", "30", "20", "1", "0", "0" };
 		require(!strcmp(cmdSetLight(NULL, 0, 10, customArg), "True"), "SetLight(9 args) accepted");
+		stepLightStrength(0.50f, true, easeSkyC);
 		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.sunColor[0] - 200.0f / 255.0f) < 1e-4f &&
 			fabsf(li.sunDir[0] - 1.0f) < 1e-4f && fabsf(li.ambientColor[2] - 20.0f / 255.0f) < 1e-4f,
 			"custom SetLight overrides sky tag");
@@ -807,13 +863,24 @@ int main(int argc, char** argv) {
 			fabsf(gCustomLightSun[0] - 200.0f / 255.0f) < 1e-3f && fabsf(gCustomLightDir[0] - 1.0f) < 1e-3f,
 			"custom Light ini round-trip");
 		cmdResetLight(NULL, 0, 1, NULL);
+		stepLightStrength(0.0f, true, easeSkyC);
 		require(!gCustomLightOn && !gMapLightOnly && MarmaladeSkies_GetLighting(&li) == 1 &&
 			fabsf(li.sunColor[0] - 184.0f / 255.0f) < 1e-4f,
 			"ResetLight returns to sky tag");
 		gEnabled = false;
-		require(MarmaladeSkies_GetLighting(&li) == 0, "disabled plugin stops sky lighting");
-		gEnabled = true; gMapStock = true;
-		require(MarmaladeSkies_GetLighting(&li) == 0, "map-stock sky stops sky lighting");
+		stepLightStrength(0.25f, false, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 0.5f) < 1e-4f,
+			"disabled plugin eases lighting down instead of snapping");
+		stepLightStrength(0.25f, false, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 0, "disabled plugin finishes easing to map light");
+		gEnabled = true;
+		stepLightStrength(0.50f, true, easeSkyC);
+		gMapStock = true;
+		stepLightStrength(0.25f, false, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 0.5f) < 1e-4f,
+			"map-stock sky eases lighting down instead of snapping");
+		stepLightStrength(0.25f, false, easeSkyC);
+		require(MarmaladeSkies_GetLighting(&li) == 0, "map-stock sky finishes easing to map light");
 		gMapStock = false;
 		DeleteFileA(iniPath.c_str());
 
@@ -826,6 +893,7 @@ int main(int argc, char** argv) {
 		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
 		char fakeSkyA[8] = {}, fakeSkyB[8] = {};
 		gCurrentShader = lush; gFadeT = 1.0f; gPrevShader = -1;
+		stepLightStrength(0.50f, true, fakeSkyA);
 		activeSkyLighting(li);
 		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
 		const float* pd = (const float*)(fakePlanet + 0x168);
@@ -844,6 +912,7 @@ int main(int argc, char** argv) {
 		memcpy(fakePlanet + 0x168, nightDiff, sizeof(nightDiff));
 		memcpy(fakePlanet + 0x90, nightAmb, sizeof(nightAmb));
 		gCurrentShader = lite;
+		stepLightStrength(0.50f, true, fakeSkyB);
 		activeSkyLighting(li);
 		applyPlanetLighting(fakePlanet, fakeSkyB, li, true);
 		const float pDiffLum = 0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2];
@@ -856,6 +925,7 @@ int main(int argc, char** argv) {
 		memcpy(fakePlanet + 0x168, dayDiff, sizeof(dayDiff));
 		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
 		gCurrentShader = night; gFadeT = 1.0f; gPrevShader = -1;
+		stepLightStrength(0.50f, true, fakeSkyA);
 		activeSkyLighting(li);
 		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
 		const float map2Diff[3] = { 0.40f, 0.30f, 0.20f };
@@ -891,6 +961,7 @@ int main(int argc, char** argv) {
 			"night sky Planet lighting stays within 80%-100% of map luminance");
 
 		gLightSkyObj = NULL; gSavedPlanetCount = 0; gHasMapLight = false;
+		gLightStrengthApplied = 0.0f; gLastLightValid = false; gLastLightRawWeight = 0.0f;
 		resetPrefsToDefaults();
 	}
 

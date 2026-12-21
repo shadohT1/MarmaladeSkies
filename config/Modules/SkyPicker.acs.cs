@@ -47,7 +47,7 @@ SkyPicker::Row(1, "Music reaction", "gain", 0.25, 0, 4, "slider");
 SkyPicker::Row(1, "Speed", "speed", 0.25, 0, 3, "slider");
 SkyPicker::Row(2, "Horizon fog", "horizonblend", 0.05, 0, 1, "slider");
 SkyPicker::Row(2, "Resolution", "skyquality", 25, 25, 100, "slider");
-SkyPicker::Row(2, "World lighting", "light", 1, 0, 1, "toggle");
+SkyPicker::Row(2, "Sky lighting", "lightstrength", 0.05, 0, 1, "slider");
 
 // key, the unit a typed value is in (100: percent, so 100 means 1), and the line's explanation
 function SkyPicker::About(%key, %unit, %help) {
@@ -65,16 +65,10 @@ SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on 
 SkyPicker::About("speed", 100, "How fast the skies move; 0 holds them still.");
 SkyPicker::About("horizonblend", 100, "Blends the sky into the map's fog at the horizon.");
 SkyPicker::About("skyquality", 1, "Sky resolution, percent of the screen's; lower is faster.");
-SkyPicker::About("light", 1, "Lights the world from each sky; off keeps the map's own.");
+SkyPicker::About("lightstrength", 100, "How strongly the active sky lights the world; 0 keeps the map's own.");
 
 function SkyPicker::Val(%i) {
-	%key = $SkyPicker::Get[%i];
-	if (%key == "light") {
-		if (MarmaladeSkies::Get("light") == "map")
-			return 0;
-		return 1;
-	}
-	return MarmaladeSkies::Get(%key);
+	return MarmaladeSkies::Get($SkyPicker::Get[%i]);
 }
 
 function SkyPicker::Text(%i) {
@@ -173,12 +167,8 @@ function SkyPicker::Set(%i, %v) {
 		MarmaladeSkies::SetHorizonBlend(%v);
 	if (%key == "skyquality")
 		MarmaladeSkies::SetSkyQuality(%v);
-	if (%key == "light") {
-		if (%v == 1)
-			MarmaladeSkies::ResetLight();
-		else
-			MarmaladeSkies::SetLight(map);
-	}
+	if (%key == "lightstrength")
+		MarmaladeSkies::SetLightStrength(%v);
 	SkyPicker::Draw();
 }
 
