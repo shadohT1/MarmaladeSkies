@@ -821,6 +821,7 @@ int main(int argc, char** argv) {
 		char fakePlanet[0x200] = {};
 		const float dayDiff[3] = { 0.69f, 0.69f, 0.69f };
 		const float dayAmb[3] = { 0.20f, 0.20f, 0.20f };
+		memcpy(fakePlanet + 0x84, dayDiff, sizeof(dayDiff));
 		memcpy(fakePlanet + 0x168, dayDiff, sizeof(dayDiff));
 		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
 		char fakeSkyA[8] = {}, fakeSkyB[8] = {};
@@ -829,12 +830,17 @@ int main(int argc, char** argv) {
 		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
 		const float* pd = (const float*)(fakePlanet + 0x168);
 		const float* pa = (const float*)(fakePlanet + 0x90);
-		require(pd[0] > pd[2] * 3.0f && pd[0] < 0.69f && pa[0] < 0.20f, "day Planet tints warm and dims under sunset");
+		const float dLum = 0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2];
+		const float aLum = 0.299f * pa[0] + 0.587f * pa[1] + 0.114f * pa[2];
+		require(pd[0] > pd[2] * 3.0f && dLum >= 0.69f * 0.80f - 1e-3f && dLum < 0.69f &&
+			aLum >= 0.20f * 0.80f - 1e-3f && aLum < 0.20f,
+			"day Planet tints warm and dims luminance (80%-100%) under sunset");
 		applyPlanetLighting(fakePlanet, fakeSkyA, li, false);
 		require(fabsf(pd[0] - 0.69f) < 1e-5f && fabsf(pa[0] - 0.20f) < 1e-5f, "Planet restores exact map light");
 
 		const float nightDiff[3] = { 0.20f, 0.20f, 0.20f };
 		const float nightAmb[3] = { 0.10f, 0.10f, 0.10f };
+		memcpy(fakePlanet + 0x84, nightDiff, sizeof(nightDiff));
 		memcpy(fakePlanet + 0x168, nightDiff, sizeof(nightDiff));
 		memcpy(fakePlanet + 0x90, nightAmb, sizeof(nightAmb));
 		gCurrentShader = lite;
@@ -844,6 +850,46 @@ int main(int argc, char** argv) {
 		const float pAmbLum = 0.299f * pa[0] + 0.587f * pa[1] + 0.114f * pa[2];
 		require(pDiffLum <= 0.2001f && pAmbLum <= 0.1001f, "night Planet never brightens past map light under day sky");
 		applyPlanetLighting(fakePlanet, fakeSkyB, li, false);
+
+		// Review check 3: same Sky pointer, second Planet at same address with different +0x84/+0x90 values.
+		memcpy(fakePlanet + 0x84, dayDiff, sizeof(dayDiff));
+		memcpy(fakePlanet + 0x168, dayDiff, sizeof(dayDiff));
+		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
+		gCurrentShader = night; gFadeT = 1.0f; gPrevShader = -1;
+		activeSkyLighting(li);
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
+		const float map2Diff[3] = { 0.40f, 0.30f, 0.20f };
+		const float map2Amb[3] = { 0.15f, 0.12f, 0.10f };
+		memcpy(fakePlanet + 0x84, map2Diff, sizeof(map2Diff));
+		memcpy(fakePlanet + 0x168, map2Diff, sizeof(map2Diff));
+		memcpy(fakePlanet + 0x90, map2Amb, sizeof(map2Amb));
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, true); // same fakeSkyA pointer!
+		const float m2DiffOrigLum = 0.299f * map2Diff[0] + 0.587f * map2Diff[1] + 0.114f * map2Diff[2];
+		const float m2AmbOrigLum = 0.299f * map2Amb[0] + 0.587f * map2Amb[1] + 0.114f * map2Amb[2];
+		const float m2DiffLum = 0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2];
+		const float m2AmbLum = 0.299f * pa[0] + 0.587f * pa[1] + 0.114f * pa[2];
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, false);
+		printf("  same-addr Planet swap: activeLum=%.3f/%.3f restoredDiff=(%.2f,%.2f,%.2f) restoredAmb=(%.2f,%.2f,%.2f)\n",
+			m2DiffLum, m2AmbLum, pd[0], pd[1], pd[2], pa[0], pa[1], pa[2]);
+		require(m2DiffLum >= m2DiffOrigLum * 0.80f - 1e-3f && m2DiffLum <= m2DiffOrigLum + 1e-3f &&
+			m2AmbLum >= m2AmbOrigLum * 0.80f - 1e-3f && m2AmbLum <= m2AmbOrigLum + 1e-3f &&
+			fabsf(pd[0] - map2Diff[0]) < 1e-5f && fabsf(pd[1] - map2Diff[1]) < 1e-5f && fabsf(pd[2] - map2Diff[2]) < 1e-5f &&
+			fabsf(pa[0] - map2Amb[0]) < 1e-5f && fabsf(pa[1] - map2Amb[1]) < 1e-5f && fabsf(pa[2] - map2Amb[2]) < 1e-5f,
+			"same Sky pointer + new Planet at same address re-captures and restores new values");
+
+		// Review check 1: night sky never drops below 80% of the map's luminance (both diffuse and ambient).
+		memcpy(fakePlanet + 0x84, dayDiff, sizeof(dayDiff));
+		memcpy(fakePlanet + 0x168, dayDiff, sizeof(dayDiff));
+		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
+		const float nDiffLum = 0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2];
+		const float nAmbLum = 0.299f * pa[0] + 0.587f * pa[1] + 0.114f * pa[2];
+		printf("  alienight on DX Planet: diffLum=%.3f (%.0f%%), ambLum=%.3f (%.0f%%)\n",
+			nDiffLum, 100.0f * nDiffLum / 0.69f, nAmbLum, 100.0f * nAmbLum / 0.20f);
+		require(nDiffLum >= 0.69f * 0.80f - 1e-3f && nDiffLum <= 0.69f + 1e-3f &&
+			nAmbLum >= 0.20f * 0.80f - 1e-3f && nAmbLum <= 0.20f + 1e-3f,
+			"night sky Planet lighting stays within 80%-100% of map luminance");
+
 		gLightSkyObj = NULL; gSavedPlanetCount = 0; gHasMapLight = false;
 		resetPrefsToDefaults();
 	}

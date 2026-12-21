@@ -544,6 +544,7 @@ struct SavedPlanetLight {
 	void* planet;
 	float origDiffuse[3];
 	float origAmbient[3];
+	float lastWrittenAmbient[3];
 	bool dirty;
 };
 static const void* gLightSkyObj = NULL;
@@ -1792,19 +1793,50 @@ extern "C" __declspec(dllexport) int MarmaladeSkies_GetLighting(SkyLightingInfo*
 	return activeSkyLighting(*out) ? 1 : 0;
 }
 
-static void capColorToLum(const float src[3], float maxLum, float out[3]) {
+static bool colorEq(const float a[3], const float b[3]) {
+	return fabsf(a[0] - b[0]) <= 1e-4f && fabsf(a[1] - b[1]) <= 1e-4f && fabsf(a[2] - b[2]) <= 1e-4f;
+}
+
+static void capturePlanetSlot(SavedPlanetLight& slot, const char* planet) {
+	// Planet+0x84 is the engine's untouched copy of the sun colour (Planet::load 004aa270 copies it to +0x168).
+	memcpy(slot.origDiffuse, planet + 0x84, sizeof(slot.origDiffuse));
+	memcpy(slot.origAmbient, planet + 0x90, sizeof(slot.origAmbient));
+	memcpy(slot.lastWrittenAmbient, planet + 0x90, sizeof(slot.lastWrittenAmbient));
+	slot.dirty = false;
+}
+
+static bool planetSlotStale(const SavedPlanetLight& slot, const char* planet) {
+	return !colorEq((const float*)(planet + 0x84), slot.origDiffuse) ||
+		!colorEq((const float*)(planet + 0x90), slot.lastWrittenAmbient);
+}
+
+static void capColorToLum(const float src[3], float minLum, float maxLum, float out[3]) {
+	const float hi = maxLum < 0.0f ? 0.0f : (maxLum > 1.0f ? 1.0f : maxLum);
+	const float lo = minLum < 0.0f ? 0.0f : (minLum > hi ? hi : minLum);
 	const float lum = 0.299f * src[0] + 0.587f * src[1] + 0.114f * src[2];
-	const float s = (lum > maxLum && lum > 1e-5f) ? (maxLum / lum) : 1.0f;
-	for (int i = 0; i < 3; ++i) {
-		float v = src[i] * s;
-		out[i] = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+	if (lum <= 1e-5f) {
+		out[0] = out[1] = out[2] = lo;
+		return;
 	}
+	const float targetLum = lum > hi ? hi : (lum < lo ? lo : lum);
+	const float s = targetLum / lum;
+	float v[3];
+	float maxV = 0.0f;
+	for (int i = 0; i < 3; ++i) {
+		v[i] = src[i] < 0.0f ? 0.0f : src[i] * s;
+		if (v[i] > maxV) maxV = v[i];
+	}
+	if (maxV > 1.0f && maxV > targetLum + 1e-5f) {
+		const float alpha = (1.0f - targetLum) / (maxV - targetLum);
+		for (int i = 0; i < 3; ++i) v[i] = targetLum + (v[i] - targetLum) * alpha;
+	}
+	for (int i = 0; i < 3; ++i) out[i] = v[i] < 0.0f ? 0.0f : (v[i] > 1.0f ? 1.0f : v[i]);
 }
 
 // Updates a live Planet object's TS::Light diffuse (+0x168) and ambient (+0x90) so shapes
 // (players, vehicles, weapons, items, turrets, elevators) match the sky without any new hook.
 // Never changes Planet's sun direction (+0x1d0), so lightmaps and shadows stay aligned.
-// Never raises luminance above the map's original Planet light.
+// Keeps luminance within 80%-100% of the map's original Planet light.
 static void applyPlanetLighting(char* planet, const void* skyObj, const SkyLightingInfo& info, bool active) {
 	if (skyObj != gLightSkyObj) {
 		gLightSkyObj = skyObj;
@@ -1821,28 +1853,34 @@ static void applyPlanetLighting(char* planet, const void* skyObj, const SkyLight
 		if (gSavedPlanetCount >= 4) return;
 		slot = &gSavedPlanets[gSavedPlanetCount++];
 		slot->planet = planet;
-		memcpy(slot->origAmbient, planet + 0x90, sizeof(slot->origAmbient));
-		memcpy(slot->origDiffuse, planet + 0x168, sizeof(slot->origDiffuse));
-		slot->dirty = false;
+		capturePlanetSlot(*slot, planet);
 		if (!gHasMapLight) {
 			memcpy(gMapSunColor, slot->origDiffuse, sizeof(gMapSunColor));
 			memcpy(gMapAmbColor, slot->origAmbient, sizeof(gMapAmbColor));
 			gHasMapLight = true;
 		}
+	} else if (planetSlotStale(*slot, planet)) {
+		capturePlanetSlot(*slot, planet);
+		memcpy(gMapSunColor, slot->origDiffuse, sizeof(gMapSunColor));
+		memcpy(gMapAmbColor, slot->origAmbient, sizeof(gMapAmbColor));
+		gHasMapLight = true;
 	}
 	if (!active || info.weight <= 1e-4f) {
 		if (slot->dirty) {
 			memcpy(planet + 0x90, slot->origAmbient, sizeof(slot->origAmbient));
 			memcpy(planet + 0x168, slot->origDiffuse, sizeof(slot->origDiffuse));
+			memcpy(slot->lastWrittenAmbient, slot->origAmbient, sizeof(slot->lastWrittenAmbient));
 			slot->dirty = false;
 		}
 		return;
 	}
 	const float origSunLum = 0.299f * slot->origDiffuse[0] + 0.587f * slot->origDiffuse[1] + 0.114f * slot->origDiffuse[2];
 	const float origAmbLum = 0.299f * slot->origAmbient[0] + 0.587f * slot->origAmbient[1] + 0.114f * slot->origAmbient[2];
+	const float sunHi = origSunLum > 0.0f ? origSunLum : 0.0f;
+	const float ambHi = origAmbLum > 0.0f ? origAmbLum : 0.0f;
 	float targetSun[3], targetAmb[3];
-	capColorToLum(info.sunColor, origSunLum > 0.0f ? origSunLum : 0.0f, targetSun);
-	capColorToLum(info.ambientColor, origAmbLum > 0.0f ? origAmbLum : 0.0f, targetAmb);
+	capColorToLum(info.sunColor, sunHi * 0.80f, sunHi, targetSun);
+	capColorToLum(info.ambientColor, ambHi * 0.80f, ambHi, targetAmb);
 	float newDiff[3], newAmb[3];
 	const float w = info.weight < 0.0f ? 0.0f : (info.weight > 1.0f ? 1.0f : info.weight);
 	for (int i = 0; i < 3; ++i) {
@@ -1851,6 +1889,7 @@ static void applyPlanetLighting(char* planet, const void* skyObj, const SkyLight
 	}
 	memcpy(planet + 0x90, newAmb, sizeof(newAmb));
 	memcpy(planet + 0x168, newDiff, sizeof(newDiff));
+	memcpy(slot->lastWrittenAmbient, newAmb, sizeof(slot->lastWrittenAmbient));
 	slot->dirty = true;
 }
 
@@ -1889,23 +1928,35 @@ static void syncPlanetLighting(void* skyRenderObj, bool wantActive) {
 			if (*(const int*)(obj + 0x164) != 6) continue; // directional TS::Light
 			planets[planetCount] = obj;
 			// Pick the brightest planet as the map's reference sun for TangerineTrees.
-			const float* d = (const float*)(obj + 0x168);
+			const float* d = (const float*)(obj + 0x84);
 			const float* a = (const float*)(obj + 0x90);
-			float lum = 0.299f * (d[0] + a[0]) + 0.587f * (d[1] + a[1]) + 0.114f * (d[2] + a[2]);
 			for (int k = 0; k < gSavedPlanetCount; ++k) {
 				if (gSavedPlanets[k].planet == obj) {
-					const float* od = gSavedPlanets[k].origDiffuse;
-					const float* oa = gSavedPlanets[k].origAmbient;
-					lum = 0.299f * (od[0] + oa[0]) + 0.587f * (od[1] + oa[1]) + 0.114f * (od[2] + oa[2]);
+					if (planetSlotStale(gSavedPlanets[k], obj)) {
+						capturePlanetSlot(gSavedPlanets[k], obj);
+						gHasMapLight = false;
+					}
+					d = gSavedPlanets[k].origDiffuse;
+					a = gSavedPlanets[k].origAmbient;
 					break;
 				}
 			}
+			const float lum = 0.299f * (d[0] + a[0]) + 0.587f * (d[1] + a[1]) + 0.114f * (d[2] + a[2]);
 			if (lum > bestLum) { bestLum = lum; primaryIdx = planetCount; }
 			++planetCount;
 		}
 		if (primaryIdx >= 0 && !gHasMapLight) {
-			memcpy(gMapSunColor, planets[primaryIdx] + 0x168, sizeof(gMapSunColor));
-			memcpy(gMapAmbColor, planets[primaryIdx] + 0x90, sizeof(gMapAmbColor));
+			const float* d = (const float*)(planets[primaryIdx] + 0x84);
+			const float* a = (const float*)(planets[primaryIdx] + 0x90);
+			for (int k = 0; k < gSavedPlanetCount; ++k) {
+				if (gSavedPlanets[k].planet == planets[primaryIdx]) {
+					d = gSavedPlanets[k].origDiffuse;
+					a = gSavedPlanets[k].origAmbient;
+					break;
+				}
+			}
+			memcpy(gMapSunColor, d, sizeof(gMapSunColor));
+			memcpy(gMapAmbColor, a, sizeof(gMapAmbColor));
 			gHasMapLight = true;
 		}
 		for (int i = 0; i < planetCount; ++i) {
