@@ -706,6 +706,41 @@ int main(int argc, char** argv) {
 		resetPrefsToDefaults();
 	}
 
+	// Haze: SetHaze's colour, else the sky's own "MarmaladeSkies haze" tag (blended through a crossfade), else the map's
+	{
+		const int tagged = findShaderIndex("stock_litesky");
+		int plain = -1;
+		for (int i = 0; i < (int)gShaders.size() && plain < 0; ++i) if (!gShaders[i].hasHaze) plain = i;
+		require(tagged >= 0 && plain >= 0 && gShaders[tagged].hasHaze &&
+			fabsf(gShaders[tagged].haze[0] - 192.0f / 255.0f) < 1e-4f && fabsf(gShaders[tagged].haze[2] - 212.0f / 255.0f) < 1e-4f,
+			"stock_litesky's haze tag is parsed");
+		gMapHaze[0] = gMapHaze[1] = gMapHaze[2] = 0.5f;
+		float h[3];
+		gCurrentShader = tagged; gPrevShader = -1; gFadeT = 1.0f;
+		require(activeHazeColor(h) && fabsf(h[1] - 214.0f / 255.0f) < 1e-4f, "a tagged sky gives the fog its colour");
+		gCurrentShader = plain;
+		require(!activeHazeColor(h) && h[1] == 0.5f, "a sky without a tag leaves the map's fog");
+		gCurrentShader = tagged; gPrevShader = plain; gFadeT = 0.5f;
+		require(activeHazeColor(h) && fabsf(h[1] - (0.5f + 214.0f / 255.0f) * 0.5f) < 1e-4f,
+			"the fog blends between the skies' colours through a crossfade");
+		gFadeT = 1.0f; gPrevShader = -1;
+		const char* mapArg[] = { "SetHaze", "map" };
+		cmdSetHaze(NULL, 0, 2, mapArg);
+		require(!activeHazeColor(h) && h[1] == 0.5f, "SetHaze(map) keeps the map's fog under a tagged sky");
+		const std::string iniPath = "Release\\test_marmalade_haze.ini";
+		require(savePrefsToFile(iniPath), "savePrefsToFile failed (haze)");
+		resetPrefsToDefaults();
+		require(!gMapHazeOnly && loadPrefsFromFile(iniPath) && gMapHazeOnly, "Haze=map ini round-trip");
+		const char* rgb[] = { "SetHaze", "10", "20", "30" };
+		cmdSetHaze(NULL, 0, 4, rgb);
+		require(activeHazeColor(h) && fabsf(h[2] - 30.0f / 255.0f) < 1e-4f, "SetHaze(r, g, b) beats the sky's colour");
+		cmdResetHaze(NULL, 0, 1, NULL);
+		require(!gCustomHazeOn && !gMapHazeOnly && activeHazeColor(h) && fabsf(h[1] - 214.0f / 255.0f) < 1e-4f,
+			"ResetHaze returns to the sky's colour");
+		DeleteFileA(iniPath.c_str());
+		resetPrefsToDefaults();
+	}
+
 	printf("GL smoke passed on %s (%s), all 30 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
 	wglMakeCurrent(NULL, NULL);
 	wglDeleteContext(replacement);
