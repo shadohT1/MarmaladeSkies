@@ -1,6 +1,7 @@
 #version 120
 // stock_deserttansky.frag
 // MarmaladeSkies haze 207 190 167  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.229 0.906 0.358  192 165 127  74 65 53  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' deserttansky (desertWorld, 6 maps): a dusty desert sky with no blue, grey-brown
 // overhead and pale sand at the horizon. Billows of tan cloud drift through the dust; a hidden sun lights

@@ -741,6 +741,113 @@ int main(int argc, char** argv) {
 		resetPrefsToDefaults();
 	}
 
+	// Lighting: all 16 stock skies carry light tags; crossfades blend colour/dir and weight; SetLight/ResetLight/ini;
+	// MarmaladeSkies_GetLighting ABI; Planet sync dims/tints shapes without brightening past the map's own Planet.
+	{
+		int stockCount = 0;
+		for (size_t i = 0; i < gShaders.size(); ++i) {
+			if (strncmp(gShaders[i].name.c_str(), "stock_", 6) == 0) {
+				++stockCount;
+				const float* d = gShaders[i].lightDir;
+				const float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				require(gShaders[i].hasLight && fabsf(len - 1.0f) < 1e-3f, "every stock sky has a normalized light tag");
+			}
+		}
+		require(stockCount == 16, "expected 16 stock skies with light tags");
+
+		const int lite = findShaderIndex("stock_litesky");
+		const int lush = findShaderIndex("stock_lushsky_night");
+		const int night = findShaderIndex("stock_alienight");
+		int plain = -1;
+		for (int i = 0; i < (int)gShaders.size() && plain < 0; ++i) if (!gShaders[i].hasLight) plain = i;
+		require(lite >= 0 && lush >= 0 && night >= 0 && plain >= 0, "light test fixtures present");
+
+		SkyLightingInfo li;
+		li.size = sizeof(li);
+		gEnabled = true; gMapStock = false;
+		gCurrentShader = lite; gPrevShader = -1; gFadeT = 1.0f;
+		require(MarmaladeSkies_GetLighting(&li) == 1 && li.active == 1 && fabsf(li.weight - 1.0f) < 1e-4f &&
+			fabsf(li.sunColor[0] - 184.0f / 255.0f) < 1e-4f && fabsf(li.ambientColor[2] - 71.0f / 255.0f) < 1e-4f,
+			"stock_litesky lighting exported");
+
+		// Crossfade between two tagged skies blends colour and direction.
+		gCurrentShader = lush; gPrevShader = lite; gFadeT = 0.5f;
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 1.0f) < 1e-4f &&
+			fabsf(li.sunColor[1] - (184.0f * 0.0f + (179.0f + 96.0f) * 0.5f) / 255.0f) < 1e-4f &&
+			fabsf(li.sunColor[2] - (170.0f + 36.0f) * 0.5f / 255.0f) < 1e-4f,
+			"lighting blends across two tagged skies");
+
+		// Crossfade from tagged sky to untagged sky ramps weight down.
+		gCurrentShader = plain; gPrevShader = lush; gFadeT = 0.25f;
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.weight - 0.75f) < 1e-4f,
+			"lighting weight ramps down toward untagged sky");
+		gFadeT = 1.0f; gPrevShader = -1;
+		require(MarmaladeSkies_GetLighting(&li) == 0 && li.active == 0 && li.weight == 0.0f,
+			"untagged sky leaves lighting to the map");
+
+		// SetLight(map), ini round-trip, SetLight(RGB), ResetLight, disabled / mapstock.
+		gCurrentShader = lite;
+		const char* mapArg[] = { "SetLight", "map" };
+		cmdSetLight(NULL, 0, 2, mapArg);
+		const char* getLight[] = { "Get", "light" };
+		require(MarmaladeSkies_GetLighting(&li) == 0 && !strcmp(cmdGet(NULL, 0, 2, getLight), "map"),
+			"SetLight(map) keeps the map's lighting");
+		const std::string iniPath = "Release\\test_marmalade_light.ini";
+		require(savePrefsToFile(iniPath), "savePrefsToFile failed (light)");
+		resetPrefsToDefaults();
+		require(!gMapLightOnly && loadPrefsFromFile(iniPath) && gMapLightOnly, "Light=map ini round-trip");
+		const char* customArg[] = { "SetLight", "200", "100", "50", "40", "30", "20", "1", "0", "0" };
+		require(!strcmp(cmdSetLight(NULL, 0, 10, customArg), "True"), "SetLight(9 args) accepted");
+		require(MarmaladeSkies_GetLighting(&li) == 1 && fabsf(li.sunColor[0] - 200.0f / 255.0f) < 1e-4f &&
+			fabsf(li.sunDir[0] - 1.0f) < 1e-4f && fabsf(li.ambientColor[2] - 20.0f / 255.0f) < 1e-4f,
+			"custom SetLight overrides sky tag");
+		require(savePrefsToFile(iniPath), "savePrefsToFile failed (custom light)");
+		resetPrefsToDefaults();
+		require(loadPrefsFromFile(iniPath) && gCustomLightOn && gCustomLightHasDir &&
+			fabsf(gCustomLightSun[0] - 200.0f / 255.0f) < 1e-3f && fabsf(gCustomLightDir[0] - 1.0f) < 1e-3f,
+			"custom Light ini round-trip");
+		cmdResetLight(NULL, 0, 1, NULL);
+		require(!gCustomLightOn && !gMapLightOnly && MarmaladeSkies_GetLighting(&li) == 1 &&
+			fabsf(li.sunColor[0] - 184.0f / 255.0f) < 1e-4f,
+			"ResetLight returns to sky tag");
+		gEnabled = false;
+		require(MarmaladeSkies_GetLighting(&li) == 0, "disabled plugin stops sky lighting");
+		gEnabled = true; gMapStock = true;
+		require(MarmaladeSkies_GetLighting(&li) == 0, "map-stock sky stops sky lighting");
+		gMapStock = false;
+		DeleteFileA(iniPath.c_str());
+
+		// Planet sync: bright day map dims/tints under sunset; dark night map never brightens under day sky; restore works.
+		char fakePlanet[0x200] = {};
+		const float dayDiff[3] = { 0.69f, 0.69f, 0.69f };
+		const float dayAmb[3] = { 0.20f, 0.20f, 0.20f };
+		memcpy(fakePlanet + 0x168, dayDiff, sizeof(dayDiff));
+		memcpy(fakePlanet + 0x90, dayAmb, sizeof(dayAmb));
+		char fakeSkyA[8] = {}, fakeSkyB[8] = {};
+		gCurrentShader = lush; gFadeT = 1.0f; gPrevShader = -1;
+		activeSkyLighting(li);
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, true);
+		const float* pd = (const float*)(fakePlanet + 0x168);
+		const float* pa = (const float*)(fakePlanet + 0x90);
+		require(pd[0] > pd[2] * 3.0f && pd[0] < 0.69f && pa[0] < 0.20f, "day Planet tints warm and dims under sunset");
+		applyPlanetLighting(fakePlanet, fakeSkyA, li, false);
+		require(fabsf(pd[0] - 0.69f) < 1e-5f && fabsf(pa[0] - 0.20f) < 1e-5f, "Planet restores exact map light");
+
+		const float nightDiff[3] = { 0.20f, 0.20f, 0.20f };
+		const float nightAmb[3] = { 0.10f, 0.10f, 0.10f };
+		memcpy(fakePlanet + 0x168, nightDiff, sizeof(nightDiff));
+		memcpy(fakePlanet + 0x90, nightAmb, sizeof(nightAmb));
+		gCurrentShader = lite;
+		activeSkyLighting(li);
+		applyPlanetLighting(fakePlanet, fakeSkyB, li, true);
+		const float pDiffLum = 0.299f * pd[0] + 0.587f * pd[1] + 0.114f * pd[2];
+		const float pAmbLum = 0.299f * pa[0] + 0.587f * pa[1] + 0.114f * pa[2];
+		require(pDiffLum <= 0.2001f && pAmbLum <= 0.1001f, "night Planet never brightens past map light under day sky");
+		applyPlanetLighting(fakePlanet, fakeSkyB, li, false);
+		gLightSkyObj = NULL; gSavedPlanetCount = 0; gHasMapLight = false;
+		resetPrefsToDefaults();
+	}
+
 	printf("GL smoke passed on %s (%s), all 30 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
 	wglMakeCurrent(NULL, NULL);
 	wglDeleteContext(replacement);

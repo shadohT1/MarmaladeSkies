@@ -1,6 +1,7 @@
 #version 120
 // stock_lushdayclear.frag
 // MarmaladeSkies haze 202 215 224  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.612 0.354 0.707  182 180 176  58 66 80  (sun dir, sun RGB, ambient RGB for world lighting)
 // HD sky inspired by Tribes' lushdayclear (Fleet Command, Lotus LT, Misty Links LT, SuperCross 2): a hazy
 // summer day. Pale periwinkle blue overhead, milky toward the horizon, with thin veils of high cloud
 // made of soft rounded puffs and stray wisps between them, thin enough to see the sky through,

@@ -1,6 +1,7 @@
 #version 120
 // stock_aliensky_cloudyday.frag
 // MarmaladeSkies haze 217 210 185  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.610 -0.783 0.122  170 146 105  56 59 62  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' aliensky_cloudyday (alienWorld, 6 maps): a dark, broken deck that ends several
 // kilometres off, so a low sun shines in under its edge: a bright warm break over a tan horizon, pale blue

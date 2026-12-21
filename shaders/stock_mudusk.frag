@@ -1,6 +1,7 @@
 #version 120
 // stock_mudusk.frag
 // MarmaladeSkies haze 187 129 45  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.707 0.000 0.707  172 134 78  62 48 28  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudusk: dusk over a muddy world. A thick khaki overcast, olive-brown
 // overhead, with a warm amber band low round the horizon and an orange glow under the low cloud

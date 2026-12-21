@@ -1,6 +1,7 @@
 #version 120
 // stock_alienight.frag
 // MarmaladeSkies haze 28 25 23 (the horizon glow's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.000 0.500 0.866  64 60 54  24 26 30  (moon dir, light RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' alienight (Dusk to Dawn): an overcast alien night. A nearly closed deck of
 // heavy cloud from the horizon to about 45 degrees up, moonlit a cold grey-taupe with brown in its
