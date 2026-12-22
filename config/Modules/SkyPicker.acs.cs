@@ -201,10 +201,13 @@ function SkyPicker::MakeWindow() {
 	// the - box: minimizing shows every control again, so the tab is put back after
 	%c = Control::getId("SkyPickerWinTabBtn");
 	%c.consoleCommand = "SkyPicker::Minimize();";
-	// Hud.cs calls a HUD's sleep function when the play screen closes: close the menu with it
+	// Hud.cs calls a HUD's sleep function when the play screen closes: close the menu with it.
+	// It restores saved positions when the play screen opens, before this window is made: do it here.
 	for (%h = 0; %h < $Hud::Count; %h++)
-		if ($Hud::Huds[%h, name] == "SkyPickerWin")
+		if ($Hud::Huds[%h, name] == "SkyPickerWin") {
 			$Hud::Huds[%h, sleep] = "SkyPicker::Close";
+			Hud::Restore(%h);
+		}
 	%w = $SkyPicker::WinW;
 	%h = $SkyPicker::WinH;
 	// The flat style (the same as the terrain menu's): the panel's own frame pieces are refilled, not replaced.
