@@ -536,6 +536,159 @@ static void checkViewCache(char* camera) {
 	printf("Sky view cache direction, quality, reprojection and rate limit passed.\n");
 }
 
+// Slow clouds (the "rate" tag): few redraws while the view holds still, never an uncovered edge while it turns, a
+// fresh picture once it stops; a sky too slow for the GPU must not feed its own slowdown; and the noise texture.
+static void checkSlowSky(char* camera) {
+	const int cloud = findShaderIndex("stock_aliengreysky");
+	require(cloud >= 0 && gShaders[cloud].viewRate == 40 && gShaders[cloud].useViewCache, "the rate tag is parsed");
+	require(!glfn.hasNoise || gShaders[cloud].locNoise >= 0, "the cloud sky does not use the noise texture");
+
+	GLuint target = 0, color = 0;
+	glGenTextures(1, &color);
+	glBindTexture(GL_TEXTURE_2D, color);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glfn.glGenFramebuffers(1, &target);
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, target);
+	glfn.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+	glViewport(0, 0, 256, 256);
+
+	resetPrefsToDefaults();
+	gFadeSec = 0.0f;
+	gSpeed = 0.25f;
+	if (glfn.hasNoise) {
+		// The texture must hold the shaders' own hash, or the clouds change shape.
+		addFixtureShader("test_noise",
+			"#version 120\n"
+			"varying vec3 vRay; uniform sampler3D uNoise;\n"
+			"float hash3(vec3 c) {\n"
+			"    vec3 p = fract(c * vec3(0.1031, 0.1030, 0.0973));\n"
+			"    p += dot(p, p.yxz + 33.33);\n"
+			"    return fract((p.x + p.y) * p.z);\n"
+			"}\n"
+			"void main() {\n"
+			"    vec3 c = vec3(mod(floor(gl_FragCoord.xy), 128.0), floor(gl_FragCoord.x / 128.0) * 77.0 + floor(gl_FragCoord.y / 128.0) * 31.0);\n"
+			"    float off = length(texture3D(uNoise, (c + 0.5) / 128.0) - vec4(hash3(c), hash3(mod(c + vec3(1.0, 0.0, 0.0), 128.0)),\n"
+			"        hash3(mod(c + vec3(0.0, 1.0, 0.0), 128.0)), hash3(mod(c + vec3(1.0, 1.0, 0.0), 128.0))));\n"
+			"    gl_FragColor = vec4(off < 0.0001 ? 0.0 : 1.0, 1.0 + 0.0 * vRay.x, 0.0, 1.0);\n"
+			"}\n");
+		switchToShader((int)gShaders.size() - 1);
+		GLint before = 0;
+		glfn.glActiveTexture(GL_TEXTURE0 + NOISE_UNIT);
+		glBindTexture(GL_TEXTURE_3D, 0x7777);
+		glfn.glActiveTexture(GL_TEXTURE0);
+		gNoiseBaked = false;
+		renderMarmaladeSkies(camera);
+		glfn.glActiveTexture(GL_TEXTURE0 + NOISE_UNIT);
+		glGetIntegerv(GL_TEXTURE_BINDING_3D, &before);
+		glBindTexture(GL_TEXTURE_3D, 0);
+		glfn.glActiveTexture(GL_TEXTURE0);
+		require(before == 0x7777, "the noise texture's unit was not restored");
+		std::vector<unsigned char> px(256 * 256 * 4);
+		glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+		requireNoGlError("noise texture");
+		for (size_t i = 0; i < px.size(); i += 4) require(px[i] == 0 && px[i + 1] == 255, "the noise texture differs from the hash");
+	}
+
+	addFixtureShader("test_slow", "#version 120\nvarying vec3 vRay;\nvoid main() { gl_FragColor = vec4(normalize(vRay) * 0.5 + 0.5, 1.0); }\n");
+	const int slow = (int)gShaders.size() - 1;
+	gShaders[slow].useViewCache = true;
+	gShaders[slow].viewRate = 40;
+	switchToShader(slow);
+	const SkyView& v = gSkyView[gActivePair];
+	const int& drawn = gPairFrame[gActivePair];
+	float yaw = 0.0f;
+	float& fov = *(float*)(camera + 0x158);
+	const float fov90 = fov;
+	auto frame = [&](float dt, float degPerSec) { // one game frame of dt seconds
+		yaw += degPerSec * 0.0174532925f * dt;
+		const float c = cosf(yaw), s = sinf(yaw), m[9] = { c, s, 0, -s, c, 0, 0, 0, 1 };
+		memcpy(camera + 0x74, m, sizeof(m));
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		gLastTime.QuadPart = now.QuadPart - (LONGLONG)(dt * (double)gFreq.QuadPart);
+		renderMarmaladeSkies(camera);
+		float reach[2], right[3];
+		for (int i = 0; i < 3; ++i) right[i] = m[i] * fov / fov90;
+		viewReach(v.shown, m + 3, right, m + 6, reach);
+		return (std::max)(reach[0], reach[1]);
+	};
+	auto redraws = [&](float dt, float degPerSec) { // in one second, after settling
+		for (int i = 0; i < 60; ++i) frame(dt, degPerSec);
+		const int before = drawn;
+		for (int i = 0; i < (int)(1.0f / dt); ++i) frame(dt, degPerSec);
+		return drawn - before;
+	};
+	const float dt = 1.0f / 280.0f;
+	const int still = redraws(dt, 0.0f);
+	const int turning = redraws(dt, 120.0f);
+	gShaders[slow].viewRate = 0;
+	const int untagged = redraws(dt, 0.0f);
+	gShaders[slow].viewRate = 40;
+	printf("Slow sky at Speed 0.25: %d redraws a second still, %d turning; without the tag %d.\n", still, turning, untagged);
+	require(still >= 8 && still <= 11, "a still view of slow clouds redraws at the wrong rate");
+	require(turning > still && turning <= 41, "turning redraws slow clouds more often than the tag allows");
+	require(untagged >= 50, "a sky without the tag lost its update rate");
+
+	fov = fov90 * 1.732f; // 120 degrees
+	for (float fps : { 280.0f, 60.0f }) {
+		for (float speed : { 20.0f, 120.0f, 400.0f, 600.0f }) {
+			for (int i = 0; i < (int)(fps * 0.4f); ++i) frame(1.0f / fps, speed);
+			float worst = 0.0f;
+			const int before = drawn;
+			for (int i = 0; i < (int)fps; ++i) worst = (std::max)(worst, frame(1.0f / fps, speed));
+			const int count = drawn - before;
+			require(count <= 61, "a fast turn redraws more than 60 times a second");
+			int wait = 0; // until a picture drawn for the exact view is up
+			do { frame(1.0f / fps, 0.0f); ++wait; } while (wait < 100 && (v.drawing || memcmp(v.drawn, v.seen, sizeof(v.drawn))));
+			printf("Slow sky turning %.0f deg/s at %.0f FPS: %d redraws, worst reach %.3f, sharp %.0f ms after stopping\n", speed, fps, count, worst,
+				1000.0f * (float)wait / fps);
+			require(worst <= 1.0f, "a turn uncovered the edge of a slow sky");
+			require((float)wait / fps < 0.15f, "no fresh picture soon after the turn stopped");
+		}
+	}
+
+	fov = fov90;
+
+	// A sky's cost must be its own: the previous sky's last reading is still on its way when a new one starts.
+	if (glfn.hasTimer) {
+		for (int i = 0; i < 20 || !v.timedStrips; ++i) frame(1.0f / 280.0f, 120.0f);
+		switchToShader(cloud);
+		glFinish();
+		frame(1.0f / 280.0f, 120.0f);
+		require(gSkyView[gActivePair].stripSec == 0.0f, "a new sky is judged by the previous one's cost");
+		glFinish();
+		for (int i = 0; i < 100 && !(v.stripSec > 0.0f); ++i) { frame(1.0f / 280.0f, 120.0f); glFinish(); }
+		require(v.stripSec > 0.0f, "the strip cost is never measured");
+		switchToShader(slow);
+	}
+
+	// The strip budget: a frame is 0.6 ms of world plus 3 ms a strip. Without a measurement it runs away to whole redraws.
+	for (float measured : { 0.0f, 0.003f }) {
+		SkyView model = {};
+		model.stripSec = measured;
+		float frameSec = 0.0006f;
+		for (int i = 0; i < 40; ++i) {
+			model.lastStrips = (std::min)(VIEW_STRIPS, stripsNow(model, frameSec, 60.0f));
+			frameSec = 0.0006f + 0.003f * (float)model.lastStrips;
+		}
+		if (measured > 0.0f) require(model.lastStrips == 1, "a slow sky feeds its own slowdown");
+		else require(model.lastStrips == VIEW_STRIPS, "the strip model no longer shows the slowdown it guards against");
+	}
+	SkyView capped = {}; // 60 FPS with time to spare still finishes a redraw in a few frames
+	capped.stripSec = 0.001f;
+	require(stripsNow(capped, 1.0f / 60.0f, 60.0f) >= 8, "a fast GPU at a low frame rate must keep up");
+
+	const float identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	memcpy(camera + 0x74, identity, sizeof(identity));
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glfn.glDeleteFramebuffers(1, &target);
+	glDeleteTextures(1, &color);
+	requireNoGlError("slow sky");
+	resetPrefsToDefaults();
+	gFadeSec = 0.0f;
+	gSkyRate = 0;
+}
+
 // The live horizon colour: follows a change smoothly, never measures its own fog, hides a beat, respects SetHaze and
 // carries on through a crossfade.
 static void checkLiveHaze(char* camera) {
@@ -764,6 +917,7 @@ int main(int argc, char** argv) {
 	checkCompositing(camera);
 
 	checkViewCache(camera);
+	checkSlowSky(camera);
 
 	if (argc > 1 || GetFileAttributesA("tests\\toy\\channels.txt") != INVALID_FILE_ATTRIBUTES)
 		checkToy(camera, argc > 1 ? argv[1] : NULL, argc > 2 && !strcmp(argv[2], "bake"));

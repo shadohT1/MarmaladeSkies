@@ -1,6 +1,7 @@
 #version 120
 // stock_lushdayclear.frag
 // MarmaladeSkies haze 202 215 224  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies light -0.612 0.354 0.707  182 180 176  58 66 80  (sun dir, sun RGB, ambient RGB for world lighting)
 // HD sky inspired by Tribes' lushdayclear (Fleet Command, Lotus LT, Misty Links LT, SuperCross 2): a hazy
 // summer day. Pale periwinkle blue overhead, milky toward the horizon, with thin veils of high cloud
@@ -43,6 +44,21 @@ float noise3(vec3 x, float per) {
     return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
 }
 
+// noise3(x, 128.0). Each texel of the plugin's texture holds hash3 of 4 neighbouring points, so 2 lookups replace 8 hashes.
+#ifdef MARMALADE_NOISE
+uniform sampler3D uNoise;
+float noise128(vec3 x) {
+    vec3 i = floor(x) + 0.5;
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 n = mix(texture3D(uNoise, i / 128.0), texture3D(uNoise, (i + vec3(0.0, 0.0, 1.0)) / 128.0), f.z);
+    n.xy = mix(n.xz, n.yw, f.x);
+    return mix(n.x, n.y, f.y);
+}
+#else
+float noise128(vec3 x) { return noise3(x, 128.0); }
+#endif
+
 // Layered noise. Each finer layer is turned by the whole-number matrix [2 -1; 1 2] (27 degrees, sqrt 5
 // finer), so no two layers share a grid, and whole numbers keep the wind's wrap a whole period in every
 // layer. Layers smaller than about twice lod (cells one pixel covers; the first layer's cells are cell0)
@@ -55,7 +71,7 @@ float layers(vec3 q, float lod, int count, float cell0) {
         if (k >= count) break;
         float w = smoothstep(1.5, 3.0, cell / lod);
         if (w <= 0.0) break;
-        v += amp * w * (noise3(q, PER) - 0.5);
+        v += amp * w * (noise128(q) - 0.5);
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
         amp *= 0.55;
         cell *= 0.44721;
@@ -73,7 +89,7 @@ float billows(vec3 q, float lod, int count, float cell0) {
         if (k >= count) break;
         float w = smoothstep(1.5, 3.0, cell / lod);
         if (w <= 0.0) break;
-        v += amp * w * (abs(noise3(q, PER) * 2.0 - 1.0) - 0.5);
+        v += amp * w * (abs(noise128(q) * 2.0 - 1.0) - 0.5);
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
         amp *= 0.55;
         cell *= 0.44721;

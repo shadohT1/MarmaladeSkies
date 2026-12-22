@@ -1,6 +1,7 @@
 #version 120
 // stock_greysky.frag
 // MarmaladeSkies haze 171 187 206  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies light -0.750 0.433 0.500  158 152 142  56 64 79  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' greysky (A Dish Best Served Cold): a cold grey-blue day. Slate blue
@@ -56,6 +57,21 @@ float noise3(vec3 x, float per) {
     return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
 }
 
+// noise3(x, 128.0). Each texel of the plugin's texture holds hash3 of 4 neighbouring points, so 2 lookups replace 8 hashes.
+#ifdef MARMALADE_NOISE
+uniform sampler3D uNoise;
+float noise128(vec3 x) {
+    vec3 i = floor(x) + 0.5;
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 n = mix(texture3D(uNoise, i / 128.0), texture3D(uNoise, (i + vec3(0.0, 0.0, 1.0)) / 128.0), f.z);
+    n.xy = mix(n.xz, n.yw, f.x);
+    return mix(n.x, n.y, f.y);
+}
+#else
+float noise128(vec3 x) { return noise3(x, 128.0); }
+#endif
+
 // Layered noise. Each finer layer is turned by the whole-number matrix [2 -1; 1 2] (27 degrees, sqrt 5
 // finer), so no two layers share a grid, and whole numbers keep the wind's wrap a whole period in every
 // layer. Layers smaller than about twice lod (km; the first layer's cells are cell0 km) fade out.
@@ -67,7 +83,7 @@ float billows(vec3 q, float lod, int count, float cell0) {
         if (k >= count) break;
         float w = smoothstep(1.5, 3.0, cell / lod);
         if (w <= 0.0) break;
-        v += amp * w * (abs(noise3(q, PER) * 2.0 - 1.0) - 0.5);
+        v += amp * w * (abs(noise128(q) * 2.0 - 1.0) - 0.5);
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
         amp *= 0.6;
         cell *= 0.44721;
@@ -78,10 +94,11 @@ float billows(vec3 q, float lod, int count, float cell0) {
 // Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
 // The lattice repeats every `cells` along the wind, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
-    vec2 i = floor(c);
+    // A puff's radius is 0.6 and its centre within 0.375 of its cell's, so only these 4 cells can reach c.
+    vec2 i = floor(c - 0.5);
     float best = 9.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
+    for (int y = 0; y <= 1; y++) {
+        for (int x = 0; x <= 1; x++) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
@@ -101,7 +118,7 @@ float field(vec3 p, float wind, float lod, int count, int layer) {
     lod *= fs;
     float u = dot(p.xy * fs, ALONG) + wind;             // pattern km along the wind
     float v = dot(p.xy * fs, vec2(-ALONG.y, ALONG.x));  // across it
-    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 128.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 128.0)) - 0.5;
+    vec2 wp = vec2(noise128(vec3(u * 0.5, v * 0.5, 1.0)), noise128(vec3(u * 0.5, v * 0.5, 2.0))) - 0.5;
     // Round heaps (2.7 pattern km) carrying lumps (1 km), each fading to its average where it is too
     // small (96 and 256 per wrap).
     float big = puffs(vec2(u, v) * 0.375 + wp * 0.5, 96.0);
@@ -111,22 +128,30 @@ float field(vec3 p, float wind, float lod, int count, int layer) {
     // Where the layer is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
     float cov = noise3(vec3(u * 0.0625, v * 0.0625, low ? 3.0 : 13.0), 16.0) - 0.5
               + (noise3(vec3(u * 0.25, v * 0.25, low ? 7.0 : 17.0), 64.0) - 0.5) * 0.5;
-    // Cauliflower lumps on the edges and undersides (2 per pattern km).
-    float detail = billows(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, count, 0.5);
     // Where each layer sits, seen from the camera, as in the stock sky: the low deck crowds the lower
     // sky (full below about 11 degrees, gone by about 30); the high layer is thickest 12 to 35
     // degrees up and thin overhead. Sharper edges stood as a wall.
     float s = p.z / length(p);   // sine of the elevation
     float env = low ? smoothstep(0.5, 0.2, s)
                     : smoothstep(0.12, 0.3, s) * (1.0 - 0.7 * smoothstep(0.5, 0.85, s));
-    float top = pf * 0.7 + cov * 1.4 + detail * 1.0 + (low ? LOW_COVER : HIGH_COVER) + (env - 1.0) * 1.8;
+    float top = pf * 0.7 + cov * 1.4 + (low ? LOW_COVER : HIGH_COVER) + (env - 1.0) * 1.8;
+    // The detail stays within 0.577 of 0. Skip it where it cannot matter: clear of the cloud, where any value
+    // below 0 will do, and where the deck's lid decides.
+    float lid = (0.97 - h) * 2.0;
+    if (count > 0) {
+        if (top + 0.577 < h) return -1.0;
+        if (min(top - 0.577 - h, (h - 0.424) * 2.0) > lid) return lid;
+    }
+    // Cauliflower lumps on the edges and undersides (2 per pattern km).
+    float detail = billows(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, count, 0.5);
+    top += detail;
     float base = 0.25 - detail * 0.3;
-    return min(min(top - h, (h - base) * 2.0), (0.97 - h) * 2.0);
+    return min(min(top - h, (h - base) * 2.0), lid);
 }
 
 float density(vec3 p, float wind, float lod, int count, float sharp, int layer) {
     float h = (p.z - (layer == 0 ? LOW_BASE : HIGH_BASE)) / (layer == 0 ? LOW_THICK : HIGH_THICK);
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    if (h <= 0.076 || h >= 0.97) return 0.0;  // field() is below 0 there
     float f = field(p, wind, lod, count, layer);
     return clamp(min(f * sharp, min((h - 0.05) * 20.0, (0.97 - h) * 20.0)), 0.0, 1.0);
 }
@@ -134,7 +159,7 @@ float density(vec3 p, float wind, float lod, int count, float sharp, int layer) 
 // How deep inside the cloud p is, for lighting.
 float depthAt(vec3 p, float wind, float lod, int count, int layer) {
     float h = (p.z - (layer == 0 ? LOW_BASE : HIGH_BASE)) / (layer == 0 ? LOW_THICK : HIGH_THICK);
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    if (h <= (count > 0 ? 0.076 : 0.25) || h >= 0.97) return 0.0;  // field() is below 0 there
     return max(field(p, wind, lod, count, layer) * 2.0, 0.0);
 }
 

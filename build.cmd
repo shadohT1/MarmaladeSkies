@@ -10,6 +10,7 @@ setlocal DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
 if not exist Release mkdir Release || exit /b 1
 if /i "%~1"=="multipass" goto multipass
+if /i "%~1"=="cost" goto cost
 set "OUT=MarmaladeSkies.dll"
 if /i "%~1"=="check" set "OUT=Release\MarmaladeSkies.dll"
 set "CXX=cl /nologo /O2 /MT /W4 /EHsc /FoRelease\"
@@ -28,4 +29,10 @@ set "CXX=cl /nologo /O2 /MT /W4 /EHsc /FoRelease\multipass\"
 %CXX% /LD MarmaladeSkies.cpp audio.cpp /link /OUT:Release\multipass\MarmaladeSkies.dll opengl32.lib ole32.lib || exit /b 1
 %CXX% tests\gl_smoke.cpp Release\multipass\audio.obj /link /OUT:Release\multipass\gl_smoke.exe opengl32.lib user32.lib gdi32.lib ole32.lib || exit /b 1
 Release\multipass\gl_smoke.exe "%~2" "%~3" || exit /b 1
+exit /b 0
+
+:cost
+if not exist Release\cost mkdir Release\cost || exit /b 1
+cl /nologo /O2 /MT /W4 /EHsc /FoRelease\cost\ tests\sky_cost.cpp audio.cpp /link /OUT:Release\cost\sky_cost.exe opengl32.lib user32.lib gdi32.lib ole32.lib || exit /b 1
+Release\cost\sky_cost.exe "%~2" "%~3" || exit /b 1
 exit /b 0
