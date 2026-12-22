@@ -1,9 +1,12 @@
 #version 120
 // True 360-degree 3D audio-reactive Aurora Borealis + starfield sky.
+// MarmaladeSkies haze 12 15 38 (the horizon's average colour: the world's fog fades into it, not the map's)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat, uAlpha;
+uniform vec3 uHazeColor;
+uniform float uHorizonBlend;
 
 varying vec3 vRay;
 
@@ -83,6 +86,10 @@ void main() {
         }
         col += auroraSum * above * 0.75;
     }
+
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    col = mix(col, uHazeColor, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
 
     gl_FragColor = vec4(col, uAlpha);
 }

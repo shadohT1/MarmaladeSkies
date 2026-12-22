@@ -2,6 +2,7 @@
 // 05_electric_storm.frag
 // 3D volumetric storm clouds with monotonic drift, internal beat sheet lightning,
 // crackling 3D fractal lightning bolts, and natural Tribes horizon fog blending.
+// MarmaladeSkies haze 39 88 145 live  (starts at the horizon's average colour, then follows it)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
@@ -121,7 +122,9 @@ void main() {
     col += vec3(0.18, 0.48, 0.95) * mist * (0.22 + uEnergy * 0.65);
 
     vec3 finalCol = aces(col);
-    float fog = exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
     finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
 
     gl_FragColor = vec4(finalCol, uAlpha);

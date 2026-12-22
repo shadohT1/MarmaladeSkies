@@ -2,6 +2,7 @@
 // 04_cyber_warp_grid.frag (v0.3)
 // Smooth 3D raymarched Tron/Rez quantum lattice dome with monotonic audio forward surge,
 // anti-aliased glowing beams, and horizon fog harmony.
+// MarmaladeSkies haze 8 30 52 live  (starts at the horizon's average colour, then follows it)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
@@ -85,7 +86,9 @@ void main() {
     col += vec3(0.1, 0.95, 1.0) * horizonRing * (0.22 + hSpec * 0.75 + uBeat * 0.55);
 
     vec3 finalCol = aces(col + glowAccum);
-    float fog = exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
     finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
 
     gl_FragColor = vec4(finalCol, uAlpha);

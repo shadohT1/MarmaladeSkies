@@ -1,9 +1,12 @@
 #version 120
 // 3D Spherical Psychedelic Plasma & Electric Nebula Dome (seamless 360-degree domain warp).
+// MarmaladeSkies haze 61 57 75 live  (starts at the horizon's average colour, then follows it through every hue)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat, uAlpha;
+uniform vec3 uHazeColor;
+uniform float uHorizonBlend;
 
 varying vec3 vRay;
 
@@ -65,6 +68,10 @@ void main() {
     // Subtle horizon atmosphere tint so it blends nicely into Tribes terrain fog
     col *= 0.75 + 0.35 * smoothstep(-0.3, 0.5, d.z);
     col = col / (1.0 + col * 0.35);
+
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    col = mix(col, uHazeColor, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
 
     gl_FragColor = vec4(col, uAlpha);
 }

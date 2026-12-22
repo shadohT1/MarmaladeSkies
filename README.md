@@ -42,14 +42,14 @@ The picker covers the first group. All commands start with `MarmaladeSkies::`, f
 | `FollowMap(1);` | Each map picks the HD version of its stock sky, or keeps its own (`0` = off) |
 | `AutoCycle(seconds);` | Change the sky on a timer (`0` = off) |
 | `SetGain(1);` `SetSpeed(1);` | How strongly it reacts to music, and how fast it moves |
-| `SetHorizonBlend(0.35);` | Blend into the map's fog at the horizon (`0` to `1`) |
+| `SetHorizonBlend(0.35);` | Blend into the fog at the horizon (`0` to `1`) |
 | `SetSkyQuality(100);` | Resolution of 3D skies, percent of the screen (`25` to `100`) |
 | `Save();` | Save the settings to `plugins\MarmaladeSkies.ini` |
 | | |
 | `List();` `SetShader("storm");` | List the skies, or pick one by number or part of its name |
 | `SetFade(2);` | Crossfade time in seconds |
 | `SetSkyRate(60);` | Sky updates per second (`0` = every frame); looking around always runs at full FPS |
-| `SetHaze(r, g, b);` `SetHaze(map);` `ResetHaze();` | Fog and horizon color: your own (`0` to `255`), the map's, or (default) each HD sky's own horizon color |
+| `SetHaze(r, g, b);` `SetHaze(map);` `ResetHaze();` | Fog and horizon color: your own (`0` to `255`), the map's, or (default) each sky's own horizon color, followed smoothly as it changes. Skies without one use the map's |
 | `SetAlpha(1);` `SetBlend(0);` | Opacity, and `1` for additive blending over the stock sky |
 | `SetProjection(0);` | Flat skies only: `0` dome, `1` cube, `2` screen |
 | `HidePlanets(1);` | Hide the stock sun, planets and lens flare |

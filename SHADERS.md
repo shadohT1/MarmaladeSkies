@@ -14,6 +14,7 @@ Standard GLSL (`void main()`) and Shadertoy (`void mainImage(out vec4 fragColor,
 | `uBass` `uMid` `uTreble` `uEnergy` `uBeat` | Audio levels, `0` to `1` |
 | `uBassTime` `uMidTime` `uTrebleTime` `uBeatTime` | Clocks that run faster with the music and never go back |
 | `uHazeColor` `uHorizonBlend` `uAlpha` | Horizon fog color and amount, sky opacity |
+| `uProjection` | How flat skies are shown (`int`): `0` dome, `1` cube, `2` screen |
 | `vUv` `vNdc` | Screen or buffer coordinates |
 | `uPrevFrame` | The previous frame. Using it turns on 1024×1024 feedback |
 
@@ -24,6 +25,9 @@ Standard GLSL (`void main()`) and Shadertoy (`void mainImage(out vec4 fragColor,
 - A pattern chosen with `floor(time)` changes in one frame. Fade it to nothing before each change.
 - The clocks grow for hours. Wrap what goes into a hash, or use integer hashes.
 - For a soft, expensive sky, put `// MarmaladeSkies quality 60` in the file to draw it at 60% resolution.
+- To give the game's fog the sky's color, put `// MarmaladeSkies haze 172 164 247` in the file: the sky's own color (0 to 255) just above the horizon. Without it the fog keeps the map's color.
+- If that color changes, add `live`: `// MarmaladeSkies haze 44 39 69 live`. The fog then follows the color just above the horizon, smoothly and about 0.7 seconds behind. The numbers are where it starts. A 3D sky that also reads `gl_FragCoord`, `iResolution` or `uCamForward` keeps the numbers, and multipass folders keep the map's color.
+- A 3D sky meets the fog without a line if it ends with `col = mix(col, uHazeColor, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));`, where `d` is `normalize(vRay)`. Flat skies get this by themselves.
 
 ## Multipass Shadertoy folders
 

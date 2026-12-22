@@ -2,6 +2,7 @@
 // 01_fractal_cathedral.frag (v0.3)
 // Smooth 3D raymarched kaleidoscopic fractal cathedral (KIFS) with monotonic audio clocks,
 // atmospheric depth falloff, and natural horizon fog harmony.
+// MarmaladeSkies haze 44 39 69 live  (starts at the horizon's average colour, then follows it through every hue)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
@@ -102,8 +103,10 @@ void main() {
     vec3 bg = mix(vec3(0.012, 0.015, 0.038), vec3(0.028, 0.012, 0.058), clamp(rd.z * 0.5 + 0.5, 0.0, 1.0));
     vec3 finalCol = aces(bg + accum * (0.85 + uEnergy * 0.4));
 
-    // Blend smoothly into Tribes map fog near the horizon
-    float fog = exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees.
+    float el = degrees(asin(clamp(rd.z, -1.0, 1.0)));
+    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 12.0, el)) * min(uHorizonBlend * 4.0, 1.0));
     finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
 
     gl_FragColor = vec4(finalCol, uAlpha);
