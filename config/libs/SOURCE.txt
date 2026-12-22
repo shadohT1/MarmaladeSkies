@@ -1,6 +1,7 @@
 These files come from t1-script-libs (https://github.com/tr1bes/t1-script-libs),
 commit f91c740978f13c31efb2b8c31e241b75c08ac40e, under its MIT licence (LICENSE).
-One change: std.hud\hud.cs HudSlider::tick skips its pass over the sliders while the mouse cursor is off,
-so closed menus cost nothing in play (marked "MarmaladeSkies/TangerineTrees patch").
+Two changes in std.hud\hud.cs (marked "MarmaladeSkies/TangerineTrees patch"): HudSlider::tick skips its pass
+over the sliders while the mouse cursor is off, so closed menus cost nothing in play, and HudSlider::rearm
+starts it again after leaving a game, which used to stop every slider dragging until Tribes was restarted.
 Only the parts the in-game menu window needs: lib.cs, std.class, std.textfit and std.hud.
 A full t1-script-libs install in config\libs replaces them safely.
