@@ -1,6 +1,7 @@
 #version 120
 // stock_icenitesky.frag
 // MarmaladeSkies haze 13 31 44  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies light 0.000 0.000 1.000  58 104 92  24 38 48  (aurora dir, light RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' icenitesky (Acrophobia, Northern Lights, Dark Aurora, Night Slide): a

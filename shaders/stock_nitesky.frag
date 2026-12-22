@@ -1,6 +1,7 @@
 #version 120
 // stock_nitesky.frag
 // MarmaladeSkies haze 37 6 2  (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies light -0.635 -0.763 0.122  189 76 51  38 14 10  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' nitesky (Temple of Doom): a huge yellow sun with a red top setting into
@@ -53,6 +54,21 @@ float noise3(vec3 x, float per) {
     return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
 }
 
+// noise3(x, 128.0). Each texel of the plugin's texture holds hash3 of 4 neighbouring points, so 2 lookups replace 8 hashes.
+#ifdef MARMALADE_NOISE
+uniform sampler3D uNoise;
+float noise128(vec3 x) {
+    vec3 i = floor(x) + 0.5;
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec4 n = mix(texture3D(uNoise, i / 128.0), texture3D(uNoise, (i + vec3(0.0, 0.0, 1.0)) / 128.0), f.z);
+    n.xy = mix(n.xz, n.yw, f.x);
+    return mix(n.x, n.y, f.y);
+}
+#else
+float noise128(vec3 x) { return noise3(x, 128.0); }
+#endif
+
 // Noise layers on the band round the horizon: q.x counts cells round it (period per0), q.y cells up.
 // Each layer is twice as fine and repeats twice as often, so every layer closes round the horizon and
 // the wind's wrap is a whole period. Layers finer than about two pixels (lod, in cells of the first
@@ -84,7 +100,7 @@ float billows(vec3 q, float lod, int count, float cell0) {
         if (k >= count) break;
         float w = smoothstep(1.5, 3.0, cell / lod);
         if (w <= 0.0) break;
-        v += amp * w * (abs(noise3(q, PER) * 2.0 - 1.0) - 0.5);
+        v += amp * w * (abs(noise128(q) * 2.0 - 1.0) - 0.5);
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
         amp *= 0.6;
         cell *= 0.44721;
@@ -95,10 +111,11 @@ float billows(vec3 q, float lod, int count, float cell0) {
 // Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
 // The lattice repeats every `cells` along the wind, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
-    vec2 i = floor(c);
+    // A puff's radius is 0.6 and its centre within 0.375 of its cell's, so only these 4 cells can reach c.
+    vec2 i = floor(c - 0.5);
     float best = 9.0;
-    for (int y = -1; y <= 1; y++) {
-        for (int x = -1; x <= 1; x++) {
+    for (int y = 0; y <= 1; y++) {
+        for (int x = 0; x <= 1; x++) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
@@ -133,16 +150,24 @@ float field(vec3 p, float wind, float lod, int count) {
     // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
     float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
               + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
+    float top = pf * 0.7 + cov * 1.4 + 0.3 + (envelope(p) - 1.0) * 1.8;
+    // The detail stays within 0.577 of 0. Skip it where it cannot matter: clear of the cloud, where any value
+    // below 0 will do, and where the deck's lid decides.
+    float lid = (0.97 - h) * 2.0;
+    if (count > 0) {
+        if (top + 0.664 < h) return -1.0;
+        if (min(top - 0.664 - h, (h - 0.424) * 2.0) > lid) return lid;
+    }
     // Cauliflower lumps on the edges and undersides (2 per km: four periods per wrap).
     float detail = billows(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, count, 0.5);
-    float top = pf * 0.7 + cov * 1.4 + detail * 1.15 + 0.3 + (envelope(p) - 1.0) * 1.8;
+    top += detail * 1.15;
     float base = 0.25 - detail * 0.3;
-    return min(min(top - h, (h - base) * 2.0), (0.97 - h) * 2.0);
+    return min(min(top - h, (h - base) * 2.0), lid);
 }
 
 float density(vec3 p, float wind, float lod, int count, float sharp) {
     float h = (p.z - BASE_KM) / THICK_KM;
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    if (h <= 0.076 || h >= 0.97) return 0.0;  // field() is below 0 there
     float f = field(p, wind, lod, count);
     return clamp(min(f * sharp, min((h - 0.05) * 20.0, (0.97 - h) * 20.0)), 0.0, 1.0);
 }
@@ -150,7 +175,7 @@ float density(vec3 p, float wind, float lod, int count, float sharp) {
 // How deep inside the cloud p is, for lighting.
 float depthAt(vec3 p, float wind, float lod, int count) {
     float h = (p.z - BASE_KM) / THICK_KM;
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    if (h <= (count > 0 ? 0.076 : 0.25) || h >= 0.97) return 0.0;  // field() is below 0 there
     return max(field(p, wind, lod, count) * 2.0, 0.0);
 }
 

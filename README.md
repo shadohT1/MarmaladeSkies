@@ -51,7 +51,7 @@ The picker covers the first group. All commands start with `MarmaladeSkies::`, f
 | | |
 | `List();` `SetShader("storm");` | List the skies, or pick one by number or part of its name |
 | `SetFade(2);` | Crossfade time in seconds |
-| `SetSkyRate(60);` | Sky updates per second (`0` = every frame); looking around always runs at full FPS |
+| `SetSkyRate(60);` | Most sky updates per second (`0` = every frame); slow clouds use fewer. Looking around always runs at full FPS |
 | `SetHaze(r, g, b);` `SetHaze(map);` `ResetHaze();` | Fog and horizon color: your own (`0` to `255`), the map's, or (default) each sky's own horizon color, followed smoothly as it changes. Skies without one use the map's |
 | `SetAlpha(1);` `SetBlend(0);` | Opacity, and `1` for additive blending over the stock sky |
 | `SetProjection(0);` | Flat skies only: `0` dome, `1` cube, `2` screen |
@@ -68,7 +68,7 @@ Skies are GLSL `.frag` files, and most single-file Shadertoy shaders work as the
 
 ## Build
 
-Run `build.cmd` with the Visual Studio C++ x86 tools installed. `build.cmd check` also runs the audio and OpenGL tests.
+Run `build.cmd` with the Visual Studio C++ x86 tools installed. `build.cmd check` also runs the audio and OpenGL tests, and `build.cmd cost` lists what each 3D sky costs your graphics card.
 
 ## License
 
