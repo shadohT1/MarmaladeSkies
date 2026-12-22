@@ -25,6 +25,18 @@ Standard GLSL (`void main()`) and Shadertoy (`void mainImage(out vec4 fragColor,
 - The clocks grow for hours. Wrap what goes into a hash, or use integer hashes.
 - For a soft, expensive sky, put `// MarmaladeSkies quality 60` in the file to draw it at 60% resolution.
 
+## Lighting the world
+
+To let a sky light players, vehicles, weapons and items, put its light in a comment in the `.frag` file:
+
+```glsl
+// MarmaladeSkies light 0.501 0.622 0.602  184 179 170  54 67 71
+```
+
+The first three numbers point toward the sun (or moon), in the same space as `vRay`. Then come the sun color and the ambient color, `0` to `255`. A sky without this line, or a multipass folder, leaves the map's light as it is.
+
+On models only the colors change: the sun stays where the map has it, and the brightness stays between 80% and 100% of the map's own.
+
 ## Multipass Shadertoy folders
 
 Make a folder in `plugins\MarmaladeSkies\` with a unique name. Save each Shadertoy tab there as text: `Image.txt`, at least one of `Buffer A.txt` to `Buffer D.txt`, and `Common.txt` if used. Add `channels.txt`, copying the input thumbnails of each tab:
