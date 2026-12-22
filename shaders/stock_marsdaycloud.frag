@@ -1,6 +1,7 @@
 #version 120
 // stock_marsdaycloud.frag
 // MarmaladeSkies haze 225 191 139  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.612 0.354 0.707  188 175 150  70 61 46  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' marsdaycloud (marsWorld, 5 maps): a warm butterscotch Mars day under a
 // broken deck of low stratocumulus. Large flat-based heaps merge into masses with cracks of sky between

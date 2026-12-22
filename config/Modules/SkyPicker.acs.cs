@@ -15,7 +15,7 @@ $SkyPicker::KeyMod = "alt";
 $SkyPicker::Key = "k";
 
 $SkyPicker::W = 392;
-$SkyPicker::H = 138;
+$SkyPicker::H = 154;
 
 $SkyPicker::Tabs = 0;
 function SkyPicker::Tab(%label) {
@@ -47,6 +47,7 @@ SkyPicker::Row(1, "Music reaction", "gain", 0.25, 0, 4, "slider");
 SkyPicker::Row(1, "Speed", "speed", 0.25, 0, 3, "slider");
 SkyPicker::Row(2, "Horizon fog", "horizonblend", 0.05, 0, 1, "slider");
 SkyPicker::Row(2, "Resolution", "skyquality", 25, 25, 100, "slider");
+SkyPicker::Row(2, "Sky lighting", "lightstrength", 0.05, 0, 1, "slider");
 
 // key, the unit a typed value is in (100: percent, so 100 means 1), and the line's explanation
 function SkyPicker::About(%key, %unit, %help) {
@@ -64,10 +65,15 @@ SkyPicker::About("gain", 100, "How strongly the skies react to sound playing on 
 SkyPicker::About("speed", 100, "How fast the skies move; 0 holds them still.");
 SkyPicker::About("horizonblend", 100, "Blends the sky into the map's fog at the horizon.");
 SkyPicker::About("skyquality", 1, "Sky resolution, percent of the screen's; lower is faster.");
+SkyPicker::About("lightstrength", 100, "How strongly the active sky lights the world; 0 keeps the map's own.");
+
+function SkyPicker::Val(%i) {
+	return MarmaladeSkies::Get($SkyPicker::Get[%i]);
+}
 
 function SkyPicker::Text(%i) {
 	%key = $SkyPicker::Get[%i];
-	%v = MarmaladeSkies::Get(%key);
+	%v = SkyPicker::Val(%i);
 	if (%key == "current") {
 		if (%v == 0)
 			return "turn custom skies on first";
@@ -131,7 +137,7 @@ function SkyPicker::Change(%by) {
 		SkyPicker::Step(%by);
 		return;
 	}
-	SkyPicker::Set(%i, MarmaladeSkies::Get($SkyPicker::Get[%i]) + %by * $SkyPicker::Step[%i]);
+	SkyPicker::Set(%i, SkyPicker::Val(%i) + %by * $SkyPicker::Step[%i]);
 	if ($SkyPicker::Window)
 		SkyPicker::PlaceSlider(%i);
 }
@@ -161,6 +167,8 @@ function SkyPicker::Set(%i, %v) {
 		MarmaladeSkies::SetHorizonBlend(%v);
 	if (%key == "skyquality")
 		MarmaladeSkies::SetSkyQuality(%v);
+	if (%key == "lightstrength")
+		MarmaladeSkies::SetLightStrength(%v);
 	SkyPicker::Draw();
 }
 
@@ -442,7 +450,7 @@ function SkyPicker::DrawRow(%i) {
 	Control::setValue("SkyPickerL" @ %i, %font @ $SkyPicker::Label[%i]);
 	if ($SkyPicker::Kind[%i] == "toggle") {
 		// the drawn box is left of the text; its accent square shows the value
-		Control::setVisible("SkyPickerCI" @ %i, MarmaladeSkies::Get($SkyPicker::Get[%i]) == 1);
+		Control::setVisible("SkyPickerCI" @ %i, SkyPicker::Val(%i) == 1);
 		Control::setValue("SkyPickerBox" @ %i @ "T", %font @ SkyPicker::Space(22) @ SkyPicker::Text(%i));
 	}
 	else {
@@ -476,7 +484,7 @@ function SkyPicker::Slide(%i, %v) {
 function SkyPicker::Flip(%i) {
 	$SkyPicker::Fresh = false;
 	$SkyPicker::Line = %i;
-	SkyPicker::Set(%i, 1 - MarmaladeSkies::Get($SkyPicker::Get[%i]));
+	SkyPicker::Set(%i, 1 - SkyPicker::Val(%i));
 }
 
 // ---- opening and closing ----

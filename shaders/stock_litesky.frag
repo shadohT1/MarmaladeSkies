@@ -1,6 +1,7 @@
 #version 120
 // stock_litesky.frag
 // MarmaladeSkies haze 192 214 212  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.501 0.622 0.602  184 179 170  54 67 71  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' litesky (lushWorld, 29 maps): a pale teal day with a broken stratocumulus deck,
 // marched as a volume (sunlit tops, grey bases, rows thinning into haze at the horizon).

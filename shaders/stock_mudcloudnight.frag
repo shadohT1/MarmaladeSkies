@@ -1,6 +1,7 @@
 #version 120
 // stock_mudcloudnight.frag
 // MarmaladeSkies haze 21 18 11  (the horizon glow's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.497 0.287 0.819  72 60 36  28 23 15  (moon dir, light RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudcloudnight (King Under The Hill): a black night over a muddy world.
 // A broken band of heavy cloud from just above the horizon to about 40 degrees up, glowing a dull

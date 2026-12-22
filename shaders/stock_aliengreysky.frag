@@ -1,6 +1,7 @@
 #version 120
 // stock_aliengreysky.frag
 // MarmaladeSkies haze 112 124 109  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.000 0.500 0.866  118 130 128  56 66 64  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' aliengreysky: a grey alien overcast. A closed deck of heavy cloud over the
 // whole sky, slate teal overhead, lightening to a pale sage band of distant glow near the horizon.

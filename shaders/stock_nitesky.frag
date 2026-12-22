@@ -1,6 +1,7 @@
 #version 120
 // stock_nitesky.frag
 // MarmaladeSkies haze 37 6 2  (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.635 -0.763 0.122  189 76 51  38 14 10  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' nitesky (Temple of Doom): a huge yellow sun with a red top setting into
 // a black horizon, long glowing streaks either side, and big heaps of cloud lit red from below all

@@ -25,9 +25,11 @@ Press **Alt+K** in a game to open the sky picker. Up and down choose a line, lef
 
 The picker takes the arrow keys only while it is open. Under the binds in Options you can set your own keys for **Sky menu**, **Custom skies on/off**, **Next sky** and **Previous sky**. Once you use your own **Sky menu** key, Alt+K stops opening the picker. If the TangerineTrees terrain menu is open, opening the sky picker closes it, since both use the arrow keys. It needs a config that has `Core\Hud.cs`, such as LastHope. With any other config, use the console commands below.
 
-With the zip's `config\libs\` folder copied to your Tribes `config\libs\`, the picker is a window with tabs that also works with the mouse: click a tab, the `<` `>` arrows or a `[x]` box, or drag a slider. The line under the settings explains the selected one. To set an exact value, type it in the units the line shows (75 for 75 percent) and press Enter; while the menu is open the number keys go to it. That folder holds the parts of [t1-script-libs](https://github.com/tr1bes/t1-script-libs) the window uses (MIT licence, in the folder), with one change so its sliders cost nothing while the menu is closed; a full t1-script-libs install from December 2026 or later works too (an older one gives the plain list). Without it, the picker is a plain list worked by the arrow keys. Its tabs are **Sky** (sky, custom skies on/off, follow the map, change every), **Music** (music reaction, speed) and **Screen** (horizon fog, resolution).
+With the zip's `config\libs\` folder copied to your Tribes `config\libs\`, the picker is a window with tabs that also works with the mouse: click a tab, the `<` `>` arrows or a `[x]` box, or drag a slider. The line under the settings explains the selected one. To set an exact value, type it in the units the line shows (75 for 75 percent) and press Enter; while the menu is open the number keys go to it. That folder holds the parts of [t1-script-libs](https://github.com/tr1bes/t1-script-libs) the window uses (MIT licence, in the folder), with one change so its sliders cost nothing while the menu is closed; a full t1-script-libs install from December 2026 or later works too (an older one gives the plain list). Without it, the picker is a plain list worked by the arrow keys. Its tabs are **Sky** (sky, custom skies on/off, follow the map, change every), **Music** (music reaction, speed) and **Screen** (horizon fog, resolution, sky lighting).
 
 **Follow the map** (Sky tab) gives each map the HD version of its own stock sky, such as `stock_litesky` on maps with the Litesky sky and `stock_aliensky_cloudyday` on alien-world maps such as Emerald Valley. Maps whose sky has no HD version yet keep their own sky. You can still pick any sky by hand; the next map follows again.
+
+**Sky lighting** (Screen tab) is how strongly the sky colors the light on players, vehicles, weapons, items and turrets. The HD versions of the stock skies have their own light; with the other skies the map's stays. It is never brighter than the map's own light, and at most 20% darker. With TangerineTrees 0.7.0 or later the terrain follows the sky's light too. `0` turns it off.
 
 If the game slows down, lower **Resolution** in the picker.
 
@@ -44,6 +46,7 @@ The picker covers the first group. All commands start with `MarmaladeSkies::`, f
 | `SetGain(1);` `SetSpeed(1);` | How strongly it reacts to music, and how fast it moves |
 | `SetHorizonBlend(0.35);` | Blend into the map's fog at the horizon (`0` to `1`) |
 | `SetSkyQuality(100);` | Resolution of 3D skies, percent of the screen (`25` to `100`) |
+| `SetLightStrength(1);` | How strongly the sky lights players, vehicles and items (`0` to `1`; `0` = the map's own light) |
 | `Save();` | Save the settings to `plugins\MarmaladeSkies.ini` |
 | | |
 | `List();` `SetShader("storm");` | List the skies, or pick one by number or part of its name |
@@ -52,6 +55,7 @@ The picker covers the first group. All commands start with `MarmaladeSkies::`, f
 | `SetHaze(r, g, b);` `SetHaze(map);` `ResetHaze();` | Fog and horizon color: your own (`0` to `255`), the map's, or (default) each HD sky's own horizon color |
 | `SetAlpha(1);` `SetBlend(0);` | Opacity, and `1` for additive blending over the stock sky |
 | `SetProjection(0);` | Flat skies only: `0` dome, `1` cube, `2` screen |
+| `SetLight(sr, sg, sb, ar, ag, ab);` `SetLight(map);` `ResetLight();` | Light on players, vehicles and items: your own sun and ambient color (`0` to `255`), the map's, or (default) each sky's own |
 | `HidePlanets(1);` | Hide the stock sun, planets and lens flare |
 | `ExcludeGameAudio(1);` | Ignore the game's own sounds |
 | `Load();` `ResetPrefs();` | Read the settings file again, or go back to defaults |

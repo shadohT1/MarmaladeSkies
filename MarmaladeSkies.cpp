@@ -65,6 +65,7 @@ static void** const LENSFLARE_RENDER_SLOT = (void**)0x0065cccc; // Planet::LensF
 static void* const LENSFLARE_RENDER_ORIG = (void*)0x004a9880;   // Planet::LensFlare::render
 static void* const SET_DEPTH_MODE = (void*)0x00423390;          // OpenGL GFXSurface vtable +0x144
 static void* const SET_HAZE_COLOR = (void*)0x004207c0;          // GFXSurface::setHazeColor(float rgb[3])
+static void* const PLANET_PROCESS_QUERY = (void*)0x004ab4c0;    // Planet::processQuery (vtable +0x24)
 
 typedef void(__cdecl* PrintFn)(void* console, int level, const char* format, ...);
 typedef void(__stdcall* SetVariableFn)(const char* name, const char* value);
@@ -469,6 +470,10 @@ struct ShaderEntry : ShaderProgram {
 	int viewQuality;   // "MarmaladeSkies quality N" in the source: percent for soft skies, 0 = 100
 	bool hasHaze;      // "MarmaladeSkies haze r g b" in the source: the sky's own horizon colour, for the fog
 	float haze[3];
+	bool hasLight;     // "MarmaladeSkies light dx dy dz sr sg sb ar ag ab": sun dir, sun & ambient RGB (0..255)
+	float lightDir[3];
+	float lightSun[3];
+	float lightAmb[3];
 	std::vector<ToyPass> passes; // empty for ordinary .frag files
 	int width, height;
 	bool worldSky;
@@ -514,6 +519,50 @@ static float gMapHaze[3] = { 0.05f, 0.06f, 0.10f };
 static bool gCustomHazeOn = false;
 static bool gMapHazeOnly = false; // SetHaze(map): ignore the skies' own horizon colours
 static float gCustomHaze[3] = { 0.04f, 0.03f, 0.08f };
+
+// Sky lighting state (exported to TangerineTrees and synced to the map's Planet light for shapes).
+struct SkyLightingInfo {
+	unsigned int size;
+	int active;
+	float sunDir[3];
+	float sunColor[3];
+	float ambientColor[3];
+	float weight;
+	int hasMapLight;
+	float mapSunColor[3];
+	float mapAmbientColor[3];
+};
+
+static bool gCustomLightOn = false;
+static bool gMapLightOnly = false; // SetLight(map): ignore the skies' own lighting tags
+static float gLightStrength = 1.0f; // SetLightStrength(0..1), LightStrength= ini
+static float gLightStrengthApplied = 0.0f; // eased in hookSkyRender over kLightEaseSec
+static const float kLightEaseSec = 0.5f;
+static bool gLightEaseTimerInit = false;
+static LARGE_INTEGER gLightEaseLastTick = {};
+static bool gLastLightValid = false;
+static float gLastLightDir[3] = { -0.6124f, 0.3536f, 0.7071f };
+static float gLastLightSun[3] = { 0.72f, 0.70f, 0.67f };
+static float gLastLightAmb[3] = { 0.21f, 0.26f, 0.28f };
+static float gLastLightRawWeight = 0.0f;
+static bool gCustomLightHasDir = false;
+static float gCustomLightDir[3] = { -0.6124f, 0.3536f, 0.7071f };
+static float gCustomLightSun[3] = { 0.72f, 0.70f, 0.67f };
+static float gCustomLightAmb[3] = { 0.21f, 0.26f, 0.28f };
+
+struct SavedPlanetLight {
+	void* planet;
+	float origDiffuse[3];
+	float origAmbient[3];
+	float lastWrittenAmbient[3];
+	bool dirty;
+};
+static const void* gLightSkyObj = NULL;
+static SavedPlanetLight gSavedPlanets[4] = {};
+static int gSavedPlanetCount = 0;
+static bool gHasMapLight = false;
+static float gMapSunColor[3] = { 0.0f, 0.0f, 0.0f };
+static float gMapAmbColor[3] = { 0.0f, 0.0f, 0.0f };
 
 static HGLRC gLastCtx = NULL;
 static bool gGlReady = false;
@@ -953,6 +1002,25 @@ static void scanShaderDir(const char* dir, const char* namePrefix) {
 			entry.haze[0] = (float)(hr < 0 ? 0 : (hr > 255 ? 255 : hr)) / 255.0f;
 			entry.haze[1] = (float)(hg < 0 ? 0 : (hg > 255 ? 255 : hg)) / 255.0f;
 			entry.haze[2] = (float)(hb < 0 ? 0 : (hb > 255 ? 255 : hb)) / 255.0f;
+		}
+		static const char LIGHT_TAG[] = "MarmaladeSkies light ";
+		tag = src.find(LIGHT_TAG);
+		float ldx = 0.0f, ldy = 0.0f, ldz = 0.0f;
+		int lsr = 0, lsg = 0, lsb = 0, lar = 0, lag = 0, lab = 0;
+		if (tag != std::string::npos &&
+			sscanf_s(src.c_str() + tag + sizeof(LIGHT_TAG) - 1, "%f %f %f %d %d %d %d %d %d",
+				&ldx, &ldy, &ldz, &lsr, &lsg, &lsb, &lar, &lag, &lab) == 9) {
+			const float lenSq = ldx * ldx + ldy * ldy + ldz * ldz;
+			if (_finite(lenSq) && lenSq > 1e-6f) {
+				const float inv = 1.0f / sqrtf(lenSq);
+				entry.hasLight = true;
+				entry.lightDir[0] = ldx * inv;
+				entry.lightDir[1] = ldy * inv;
+				entry.lightDir[2] = ldz * inv;
+				auto c255 = [](int v) { return (float)(v < 0 ? 0 : (v > 255 ? 255 : v)) / 255.0f; };
+				entry.lightSun[0] = c255(lsr); entry.lightSun[1] = c255(lsg); entry.lightSun[2] = c255(lsb);
+				entry.lightAmb[0] = c255(lar); entry.lightAmb[1] = c255(lag); entry.lightAmb[2] = c255(lab);
+			}
 		}
 		gShaders.push_back(entry);
 	}
@@ -1673,6 +1741,315 @@ static bool activeHazeColor(float out[3]) {
 	return cur != gMapHaze || prev != gMapHaze;
 }
 
+static bool computeRawSkyLighting(SkyLightingInfo& out) {
+	memset(&out, 0, sizeof(out));
+	out.size = sizeof(out);
+	out.hasMapLight = gHasMapLight ? 1 : 0;
+	if (gHasMapLight) {
+		memcpy(out.mapSunColor, gMapSunColor, sizeof(out.mapSunColor));
+		memcpy(out.mapAmbientColor, gMapAmbColor, sizeof(out.mapAmbientColor));
+	}
+	if (!gEnabled || gMapStock || gShaders.empty()) return false;
+	if (gCustomLightOn) {
+		out.active = 1;
+		out.weight = 1.0f;
+		memcpy(out.sunColor, gCustomLightSun, sizeof(out.sunColor));
+		memcpy(out.ambientColor, gCustomLightAmb, sizeof(out.ambientColor));
+		if (gCustomLightHasDir) {
+			memcpy(out.sunDir, gCustomLightDir, sizeof(out.sunDir));
+		} else if (gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size() && gShaders[gCurrentShader].hasLight) {
+			memcpy(out.sunDir, gShaders[gCurrentShader].lightDir, sizeof(out.sunDir));
+		} else {
+			memcpy(out.sunDir, gCustomLightDir, sizeof(out.sunDir));
+		}
+		return true;
+	}
+	if (gMapLightOnly) return false;
+	const ShaderEntry* cur = (gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size() &&
+		gShaders[gCurrentShader].hasLight) ? &gShaders[gCurrentShader] : NULL;
+	const ShaderEntry* prev = (gFadeT < 1.0f && gPrevShader >= 0 && gPrevShader < (int)gShaders.size() &&
+		gShaders[gPrevShader].hasLight) ? &gShaders[gPrevShader] : NULL;
+	if (!cur && !prev) return false;
+	const float t = gFadeT < 1.0f ? (gFadeT < 0.0f ? 0.0f : gFadeT) : 1.0f;
+	if (cur && prev) {
+		out.weight = 1.0f;
+		float dx = prev->lightDir[0] + (cur->lightDir[0] - prev->lightDir[0]) * t;
+		float dy = prev->lightDir[1] + (cur->lightDir[1] - prev->lightDir[1]) * t;
+		float dz = prev->lightDir[2] + (cur->lightDir[2] - prev->lightDir[2]) * t;
+		const float lenSq = dx * dx + dy * dy + dz * dz;
+		if (lenSq > 1e-6f) {
+			const float inv = 1.0f / sqrtf(lenSq);
+			out.sunDir[0] = dx * inv; out.sunDir[1] = dy * inv; out.sunDir[2] = dz * inv;
+		} else {
+			memcpy(out.sunDir, cur->lightDir, sizeof(out.sunDir));
+		}
+		for (int i = 0; i < 3; ++i) {
+			out.sunColor[i] = prev->lightSun[i] + (cur->lightSun[i] - prev->lightSun[i]) * t;
+			out.ambientColor[i] = prev->lightAmb[i] + (cur->lightAmb[i] - prev->lightAmb[i]) * t;
+		}
+	} else {
+		const ShaderEntry* src = cur ? cur : prev;
+		out.weight = cur ? t : (1.0f - t);
+		memcpy(out.sunDir, src->lightDir, sizeof(out.sunDir));
+		memcpy(out.sunColor, src->lightSun, sizeof(out.sunColor));
+		memcpy(out.ambientColor, src->lightAmb, sizeof(out.ambientColor));
+	}
+	out.active = out.weight > 1e-4f ? 1 : 0;
+	return out.active != 0;
+}
+
+static void resetLightSkyState(const void* skyObj) {
+	if (skyObj == gLightSkyObj) return;
+	gLightSkyObj = skyObj;
+	gSavedPlanetCount = 0;
+	memset(gSavedPlanets, 0, sizeof(gSavedPlanets));
+	gHasMapLight = false;
+	gLightStrengthApplied = 0.0f;
+	gLastLightValid = false;
+	gLastLightRawWeight = 0.0f;
+}
+
+static void stepLightStrength(float dt, bool wantActive, const void* skyObj) {
+	resetLightSkyState(skyObj);
+	SkyLightingInfo raw = {};
+	const bool hasRaw = wantActive && computeRawSkyLighting(raw);
+	if (hasRaw) {
+		memcpy(gLastLightDir, raw.sunDir, sizeof(gLastLightDir));
+		memcpy(gLastLightSun, raw.sunColor, sizeof(gLastLightSun));
+		memcpy(gLastLightAmb, raw.ambientColor, sizeof(gLastLightAmb));
+		gLastLightRawWeight = raw.weight;
+		gLastLightValid = true;
+	}
+	const float clampedStrength = gLightStrength < 0.0f ? 0.0f : (gLightStrength > 1.0f ? 1.0f : gLightStrength);
+	const float target = hasRaw ? clampedStrength : 0.0f;
+	if (dt > 0.0f) {
+		const float maxStep = dt / kLightEaseSec;
+		if (gLightStrengthApplied < target) {
+			gLightStrengthApplied += maxStep;
+			if (gLightStrengthApplied > target) gLightStrengthApplied = target;
+		} else if (gLightStrengthApplied > target) {
+			gLightStrengthApplied -= maxStep;
+			if (gLightStrengthApplied < target) gLightStrengthApplied = target;
+		}
+		if (target == 0.0f && gLightStrengthApplied <= 1e-4f) {
+			gLightStrengthApplied = 0.0f;
+			if (!hasRaw) {
+				gLastLightValid = false;
+				gLastLightRawWeight = 0.0f;
+			}
+		}
+	}
+}
+
+static bool activeSkyLighting(SkyLightingInfo& out) {
+	memset(&out, 0, sizeof(out));
+	out.size = sizeof(out);
+	out.hasMapLight = gHasMapLight ? 1 : 0;
+	if (gHasMapLight) {
+		memcpy(out.mapSunColor, gMapSunColor, sizeof(out.mapSunColor));
+		memcpy(out.mapAmbientColor, gMapAmbColor, sizeof(out.mapAmbientColor));
+	}
+	if (gLightStrengthApplied <= 1e-4f) return false;
+	SkyLightingInfo raw = {};
+	if (computeRawSkyLighting(raw)) {
+		out.weight = raw.weight * gLightStrengthApplied;
+		memcpy(out.sunDir, raw.sunDir, sizeof(out.sunDir));
+		memcpy(out.sunColor, raw.sunColor, sizeof(out.sunColor));
+		memcpy(out.ambientColor, raw.ambientColor, sizeof(out.ambientColor));
+	} else if (gLastLightValid) {
+		// Ease smoothly back to the map's light on Disable, map-stock sky, SetLight(map), or untagged sky.
+		out.weight = gLastLightRawWeight * gLightStrengthApplied;
+		memcpy(out.sunDir, gLastLightDir, sizeof(out.sunDir));
+		memcpy(out.sunColor, gLastLightSun, sizeof(out.sunColor));
+		memcpy(out.ambientColor, gLastLightAmb, sizeof(out.ambientColor));
+	} else {
+		return false;
+	}
+	out.active = out.weight > 1e-4f ? 1 : 0;
+	if (!out.active) out.weight = 0.0f;
+	return out.active != 0;
+}
+
+extern "C" __declspec(dllexport) int MarmaladeSkies_GetLighting(SkyLightingInfo* out) {
+	if (!out || out->size < sizeof(SkyLightingInfo)) return 0;
+	return activeSkyLighting(*out) ? 1 : 0;
+}
+
+static bool colorEq(const float a[3], const float b[3]) {
+	return fabsf(a[0] - b[0]) <= 1e-4f && fabsf(a[1] - b[1]) <= 1e-4f && fabsf(a[2] - b[2]) <= 1e-4f;
+}
+
+static void capturePlanetSlot(SavedPlanetLight& slot, const char* planet) {
+	// Planet+0x84 is the engine's untouched copy of the sun colour (Planet::load 004aa270 copies it to +0x168).
+	memcpy(slot.origDiffuse, planet + 0x84, sizeof(slot.origDiffuse));
+	memcpy(slot.origAmbient, planet + 0x90, sizeof(slot.origAmbient));
+	memcpy(slot.lastWrittenAmbient, planet + 0x90, sizeof(slot.lastWrittenAmbient));
+	slot.dirty = false;
+}
+
+static bool planetSlotStale(const SavedPlanetLight& slot, const char* planet) {
+	return !colorEq((const float*)(planet + 0x84), slot.origDiffuse) ||
+		!colorEq((const float*)(planet + 0x90), slot.lastWrittenAmbient);
+}
+
+static void capColorToLum(const float src[3], float minLum, float maxLum, float out[3]) {
+	const float hi = maxLum < 0.0f ? 0.0f : (maxLum > 1.0f ? 1.0f : maxLum);
+	const float lo = minLum < 0.0f ? 0.0f : (minLum > hi ? hi : minLum);
+	const float lum = 0.299f * src[0] + 0.587f * src[1] + 0.114f * src[2];
+	if (lum <= 1e-5f) {
+		out[0] = out[1] = out[2] = lo;
+		return;
+	}
+	const float targetLum = lum > hi ? hi : (lum < lo ? lo : lum);
+	const float s = targetLum / lum;
+	float v[3];
+	float maxV = 0.0f;
+	for (int i = 0; i < 3; ++i) {
+		v[i] = src[i] < 0.0f ? 0.0f : src[i] * s;
+		if (v[i] > maxV) maxV = v[i];
+	}
+	if (maxV > 1.0f && maxV > targetLum + 1e-5f) {
+		const float alpha = (1.0f - targetLum) / (maxV - targetLum);
+		for (int i = 0; i < 3; ++i) v[i] = targetLum + (v[i] - targetLum) * alpha;
+	}
+	for (int i = 0; i < 3; ++i) out[i] = v[i] < 0.0f ? 0.0f : (v[i] > 1.0f ? 1.0f : v[i]);
+}
+
+// Updates a live Planet object's TS::Light diffuse (+0x168) and ambient (+0x90) so shapes
+// (players, vehicles, weapons, items, turrets, elevators) match the sky without any new hook.
+// Never changes Planet's sun direction (+0x1d0), so lightmaps and shadows stay aligned.
+// Keeps luminance within 80%-100% of the map's original Planet light.
+static void applyPlanetLighting(char* planet, const void* skyObj, const SkyLightingInfo& info, bool active) {
+	resetLightSkyState(skyObj);
+	if (!planet) return;
+	SavedPlanetLight* slot = NULL;
+	for (int i = 0; i < gSavedPlanetCount; ++i) {
+		if (gSavedPlanets[i].planet == planet) { slot = &gSavedPlanets[i]; break; }
+	}
+	if (!slot) {
+		if (gSavedPlanetCount >= 4) return;
+		slot = &gSavedPlanets[gSavedPlanetCount++];
+		slot->planet = planet;
+		capturePlanetSlot(*slot, planet);
+		if (!gHasMapLight) {
+			memcpy(gMapSunColor, slot->origDiffuse, sizeof(gMapSunColor));
+			memcpy(gMapAmbColor, slot->origAmbient, sizeof(gMapAmbColor));
+			gHasMapLight = true;
+		}
+	} else if (planetSlotStale(*slot, planet)) {
+		capturePlanetSlot(*slot, planet);
+		memcpy(gMapSunColor, slot->origDiffuse, sizeof(gMapSunColor));
+		memcpy(gMapAmbColor, slot->origAmbient, sizeof(gMapAmbColor));
+		gHasMapLight = true;
+	}
+	if (!active || info.weight <= 1e-4f) {
+		if (slot->dirty) {
+			memcpy(planet + 0x90, slot->origAmbient, sizeof(slot->origAmbient));
+			memcpy(planet + 0x168, slot->origDiffuse, sizeof(slot->origDiffuse));
+			memcpy(slot->lastWrittenAmbient, slot->origAmbient, sizeof(slot->lastWrittenAmbient));
+			slot->dirty = false;
+		}
+		return;
+	}
+	const float origSunLum = 0.299f * slot->origDiffuse[0] + 0.587f * slot->origDiffuse[1] + 0.114f * slot->origDiffuse[2];
+	const float origAmbLum = 0.299f * slot->origAmbient[0] + 0.587f * slot->origAmbient[1] + 0.114f * slot->origAmbient[2];
+	const float sunHi = origSunLum > 0.0f ? origSunLum : 0.0f;
+	const float ambHi = origAmbLum > 0.0f ? origAmbLum : 0.0f;
+	float targetSun[3], targetAmb[3];
+	capColorToLum(info.sunColor, sunHi * 0.80f, sunHi, targetSun);
+	capColorToLum(info.ambientColor, ambHi * 0.80f, ambHi, targetAmb);
+	float newDiff[3], newAmb[3];
+	const float w = info.weight < 0.0f ? 0.0f : (info.weight > 1.0f ? 1.0f : info.weight);
+	for (int i = 0; i < 3; ++i) {
+		newDiff[i] = slot->origDiffuse[i] + (targetSun[i] - slot->origDiffuse[i]) * w;
+		newAmb[i] = slot->origAmbient[i] + (targetAmb[i] - slot->origAmbient[i]) * w;
+	}
+	memcpy(planet + 0x90, newAmb, sizeof(newAmb));
+	memcpy(planet + 0x168, newDiff, sizeof(newDiff));
+	memcpy(slot->lastWrittenAmbient, newAmb, sizeof(slot->lastWrittenAmbient));
+	slot->dirty = true;
+}
+
+// Walks SimLightSet (manager 0xe) from Sky's SimManager (Sky + 0x4c; hook sees Sky + 0xa0).
+// Verified in Ghidra 005578a0, 0052d4d0, 004ab4c0 and 004aa270.
+static void syncPlanetLighting(void* skyRenderObj, bool wantActive) {
+	if (!gLightEaseTimerInit) {
+		if (gFreq.QuadPart <= 0) QueryPerformanceFrequency(&gFreq);
+		QueryPerformanceCounter(&gLightEaseLastTick);
+		gLightEaseTimerInit = true;
+	}
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	double dt = gFreq.QuadPart > 0 ? (double)(now.QuadPart - gLightEaseLastTick.QuadPart) / (double)gFreq.QuadPart : 0.0;
+	gLightEaseLastTick = now;
+	if (dt < 0.0) dt = 0.0;
+	if (dt > 0.1) dt = 0.1;
+	stepLightStrength((float)dt, wantActive, skyRenderObj);
+	if (!skyRenderObj) return;
+	SkyLightingInfo info;
+	const bool active = activeSkyLighting(info);
+	__try {
+		char* sky = (char*)skyRenderObj - 0xa0;
+		int* mgr = *(int**)(sky + 0x4c);
+		if (!mgr) return;
+		typedef void* (__thiscall* GetMgrFn)(void*, int);
+		GetMgrFn getMgr = (*(GetMgrFn**)mgr)[0x6c / 4];
+		char* lightSet = getMgr ? (char*)getMgr(mgr, 0xe) : NULL;
+		if (!lightSet) return;
+		const int count = *(const int*)(lightSet + 0x54);
+		const DWORD* list = *(const DWORD* const*)(lightSet + 0x64);
+		if (!list || count <= 0 || count > 64) return;
+		int primaryIdx = -1;
+		float bestLum = -1.0f;
+		char* planets[4] = {};
+		int planetCount = 0;
+		for (int i = 0; i < count && planetCount < 4; ++i) {
+			char* obj = (char*)(list[i] ^ 0xdeadbeefu);
+			if (!obj) continue;
+			void** vft = *(void***)obj;
+			if (!vft || vft[0x24 / 4] != PLANET_PROCESS_QUERY) continue;
+			if (*(const int*)(obj + 0x164) != 6) continue; // directional TS::Light
+			planets[planetCount] = obj;
+			// Pick the brightest planet as the map's reference sun for TangerineTrees.
+			const float* d = (const float*)(obj + 0x84);
+			const float* a = (const float*)(obj + 0x90);
+			for (int k = 0; k < gSavedPlanetCount; ++k) {
+				if (gSavedPlanets[k].planet == obj) {
+					if (planetSlotStale(gSavedPlanets[k], obj)) {
+						capturePlanetSlot(gSavedPlanets[k], obj);
+						gHasMapLight = false;
+					}
+					d = gSavedPlanets[k].origDiffuse;
+					a = gSavedPlanets[k].origAmbient;
+					break;
+				}
+			}
+			const float lum = 0.299f * (d[0] + a[0]) + 0.587f * (d[1] + a[1]) + 0.114f * (d[2] + a[2]);
+			if (lum > bestLum) { bestLum = lum; primaryIdx = planetCount; }
+			++planetCount;
+		}
+		if (primaryIdx >= 0 && !gHasMapLight) {
+			const float* d = (const float*)(planets[primaryIdx] + 0x84);
+			const float* a = (const float*)(planets[primaryIdx] + 0x90);
+			for (int k = 0; k < gSavedPlanetCount; ++k) {
+				if (gSavedPlanets[k].planet == planets[primaryIdx]) {
+					d = gSavedPlanets[k].origDiffuse;
+					a = gSavedPlanets[k].origAmbient;
+					break;
+				}
+			}
+			memcpy(gMapSunColor, d, sizeof(gMapSunColor));
+			memcpy(gMapAmbColor, a, sizeof(gMapAmbColor));
+			gHasMapLight = true;
+		}
+		for (int i = 0; i < planetCount; ++i) {
+			applyPlanetLighting(planets[i], skyRenderObj, info, active);
+		}
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		// Leave engine lighting alone if a transition frame holds invalid pointers.
+	}
+}
+
 static void renderMarmaladeSkies(char* camera) {
 	// Perspective camera only (type == 0 at +0x04; 1 is ortho commander map)
 	if (!camera || *(int*)(camera + 0x04) != 0) return;
@@ -1952,7 +2329,7 @@ static void followMapSky(void* sky) {
 static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 	((SkyRenderFn)gOrigSkyRender)(self, rc);
 
-	if (!gEnabled || !rc) return;
+	if (!rc) return;
 	char* camera = *((char**)rc + 1);
 	if (!camera || *(int*)(camera + 0x04) != 0) return;
 
@@ -1960,6 +2337,8 @@ static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 	char* surface = *(char**)rc;
 	void* setter = surface ? (*(void***)surface)[0x144 / 4] : NULL;
 	if (setter != SET_DEPTH_MODE) return;
+
+	if (!gEnabled) { syncPlanetLighting(self, false); return; }
 
 	// AfterHope Sky::render supplies fresh surface RGB on every call, including
 	// untextured skies. Sanitize against corrupted mission hazeColor values (e.g. 3.39e+38).
@@ -1971,9 +2350,10 @@ static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 		}
 	}
 	if (gFollowMap) followMapSky(self);
-	if (gMapStock) return; // the map's own sky, untouched
+	if (gMapStock) { syncPlanetLighting(self, false); return; } // the map's own sky, untouched
 	float haze[3];
 	if (activeHazeColor(haze)) setSurfaceHazeColor(surface, haze);
+	syncPlanetLighting(self, true);
 	renderMarmaladeSkies(camera);
 }
 
@@ -2208,6 +2588,68 @@ static const char* __cdecl cmdResetHaze(void*, int, int, const char**) {
 	return "True";
 }
 
+static const char* __cdecl cmdSetLight(void*, int, int argc, const char** argv) {
+	if (argc == 2 && !_stricmp(argv[1], "map")) {
+		gCustomLightOn = false;
+		gMapLightOnly = true;
+		print("MarmaladeSkies: world lighting = the map's own");
+		return "True";
+	}
+	if (argc != 7 && argc != 10) {
+		print("MarmaladeSkies::SetLight(sr, sg, sb, ar, ag, ab [, dx, dy, dz])  (RGB 0..255), or SetLight(map)");
+		return "False";
+	}
+	gCustomLightSun[0] = (float)clamp255(atoi(argv[1])) / 255.0f;
+	gCustomLightSun[1] = (float)clamp255(atoi(argv[2])) / 255.0f;
+	gCustomLightSun[2] = (float)clamp255(atoi(argv[3])) / 255.0f;
+	gCustomLightAmb[0] = (float)clamp255(atoi(argv[4])) / 255.0f;
+	gCustomLightAmb[1] = (float)clamp255(atoi(argv[5])) / 255.0f;
+	gCustomLightAmb[2] = (float)clamp255(atoi(argv[6])) / 255.0f;
+	gCustomLightHasDir = false;
+	if (argc == 10) {
+		float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+		if (!parseFiniteFloat(argv[7], dx) || !parseFiniteFloat(argv[8], dy) || !parseFiniteFloat(argv[9], dz))
+			return "False";
+		const float lenSq = dx * dx + dy * dy + dz * dz;
+		if (!_finite(lenSq) || lenSq < 1e-6f) return "False";
+		const float inv = 1.0f / sqrtf(lenSq);
+		gCustomLightDir[0] = dx * inv;
+		gCustomLightDir[1] = dy * inv;
+		gCustomLightDir[2] = dz * inv;
+		gCustomLightHasDir = true;
+	}
+	gCustomLightOn = true;
+	gMapLightOnly = false;
+	snprintf(gResultBuf, sizeof(gResultBuf), "sun %d %d %d, amb %d %d %d",
+		clamp255(atoi(argv[1])), clamp255(atoi(argv[2])), clamp255(atoi(argv[3])),
+		clamp255(atoi(argv[4])), clamp255(atoi(argv[5])), clamp255(atoi(argv[6])));
+	print("MarmaladeSkies: custom lighting = %s", gResultBuf);
+	return "True";
+}
+
+static const char* __cdecl cmdResetLight(void*, int, int, const char**) {
+	gCustomLightOn = false;
+	gMapLightOnly = false;
+	gCustomLightHasDir = false;
+	print("MarmaladeSkies: world lighting = each sky's own (the map's for skies without one)");
+	return "True";
+}
+
+static const char* __cdecl cmdSetLightStrength(void*, int, int argc, const char** argv) {
+	if (argc != 2) {
+		print("MarmaladeSkies::SetLightStrength(0..1)");
+		return "False";
+	}
+	float v = 0.0f;
+	if (!parseFiniteFloat(argv[1], v)) return "False";
+	if (v < 0.0f) v = 0.0f;
+	if (v > 1.0f) v = 1.0f;
+	gLightStrength = v;
+	snprintf(gResultBuf, sizeof(gResultBuf), "%.2f", gLightStrength);
+	print("MarmaladeSkies: sky lighting strength = %s", gResultBuf);
+	return "True";
+}
+
 static const char* __cdecl cmdSetGain(void*, int, int argc, const char** argv) {
 	if (argc != 2) {
 		print("MarmaladeSkies::SetGain(float)");
@@ -2368,6 +2810,19 @@ static void resetPrefsToDefaults() {
 	gCustomHaze[0] = 0.04f;
 	gCustomHaze[1] = 0.03f;
 	gCustomHaze[2] = 0.08f;
+	gCustomLightOn = false;
+	gMapLightOnly = false;
+	gLightStrength = 1.0f;
+	gCustomLightHasDir = false;
+	gCustomLightDir[0] = -0.6124f;
+	gCustomLightDir[1] = 0.3536f;
+	gCustomLightDir[2] = 0.7071f;
+	gCustomLightSun[0] = 0.72f;
+	gCustomLightSun[1] = 0.70f;
+	gCustomLightSun[2] = 0.67f;
+	gCustomLightAmb[0] = 0.21f;
+	gCustomLightAmb[1] = 0.26f;
+	gCustomLightAmb[2] = 0.28f;
 	gDesiredShaderName.clear();
 }
 
@@ -2457,6 +2912,57 @@ static bool applyPrefEntries(const std::map<std::string, std::string>& rawEntrie
 				anyApplied = true;
 			}
 		}
+	}
+
+	it = kv.find("light");
+	if (it != kv.end()) {
+		std::string l = lowerAsciiStr(it->second);
+		if (l == "map" || l == "off" || l == "none") {
+			gCustomLightOn = false;
+			gMapLightOnly = true;
+			gCustomLightHasDir = false;
+			anyApplied = true;
+		} else if (l == "sky" || l == "default" || l == "reset") {
+			gCustomLightOn = false;
+			gMapLightOnly = false;
+			gCustomLightHasDir = false;
+			anyApplied = true;
+		} else {
+			for (char& c : l) { if (c == ',') c = ' '; }
+			int sr = 0, sg = 0, sb = 0, ar = 0, ag = 0, ab = 0;
+			float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+			int n = sscanf_s(l.c_str(), "%d %d %d %d %d %d %f %f %f", &sr, &sg, &sb, &ar, &ag, &ab, &dx, &dy, &dz);
+			if (n == 6 || n == 9) {
+				gCustomLightSun[0] = (float)clamp255(sr) / 255.0f;
+				gCustomLightSun[1] = (float)clamp255(sg) / 255.0f;
+				gCustomLightSun[2] = (float)clamp255(sb) / 255.0f;
+				gCustomLightAmb[0] = (float)clamp255(ar) / 255.0f;
+				gCustomLightAmb[1] = (float)clamp255(ag) / 255.0f;
+				gCustomLightAmb[2] = (float)clamp255(ab) / 255.0f;
+				gCustomLightHasDir = false;
+				if (n == 9) {
+					const float lenSq = dx * dx + dy * dy + dz * dz;
+					if (_finite(lenSq) && lenSq >= 1e-6f) {
+						const float inv = 1.0f / sqrtf(lenSq);
+						gCustomLightDir[0] = dx * inv;
+						gCustomLightDir[1] = dy * inv;
+						gCustomLightDir[2] = dz * inv;
+						gCustomLightHasDir = true;
+					}
+				}
+				gCustomLightOn = true;
+				gMapLightOnly = false;
+				anyApplied = true;
+			}
+		}
+	}
+
+	it = kv.find("lightstrength");
+	if (it != kv.end() && parseFiniteFloat(it->second.c_str(), fv)) {
+		if (fv < 0.0f) fv = 0.0f;
+		if (fv > 1.0f) fv = 1.0f;
+		gLightStrength = fv;
+		anyApplied = true;
 	}
 
 	it = kv.find("gain");
@@ -2576,6 +3082,29 @@ static bool savePrefsToFile(const std::string& path) {
 	} else if (gMapHazeOnly) {
 		fprintf(fp, "Haze=map\n");
 	}
+	if (gCustomLightOn) {
+		if (gCustomLightHasDir) {
+			fprintf(fp, "Light=%d %d %d %d %d %d %.3f %.3f %.3f\n",
+				clamp255((int)(gCustomLightSun[0] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightSun[1] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightSun[2] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[0] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[1] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[2] * 255.0f + 0.5f)),
+				gCustomLightDir[0], gCustomLightDir[1], gCustomLightDir[2]);
+		} else {
+			fprintf(fp, "Light=%d %d %d %d %d %d\n",
+				clamp255((int)(gCustomLightSun[0] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightSun[1] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightSun[2] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[0] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[1] * 255.0f + 0.5f)),
+				clamp255((int)(gCustomLightAmb[2] * 255.0f + 0.5f)));
+		}
+	} else if (gMapLightOnly) {
+		fprintf(fp, "Light=map\n");
+	}
+	if (fabsf(gLightStrength - 1.0f) > 1e-3f) fprintf(fp, "LightStrength=%.2f\n", gLightStrength);
 	if (fabsf(gGain - 1.0f) > 1e-3f) fprintf(fp, "Gain=%.2f\n", gGain);
 	if (fabsf(gSpeed - 1.0f) > 1e-3f) fprintf(fp, "Speed=%.2f\n", gSpeed);
 	if (gProjection != 0) fprintf(fp, "Projection=%d\n", gProjection);
@@ -2660,6 +3189,19 @@ static const char* __cdecl cmdInfo(void*, int, int, const char**) {
 	snprintf(stats, sizeof(stats), "%s, follow %s%s", gMapSkyName.empty() ? "unknown" : gMapSkyName.c_str(),
 		gFollowMap ? "on" : "off", gMapStock ? " (showing the map's own)" : "");
 	print("  Map sky: %s", stats);
+	{
+		SkyLightingInfo li;
+		if (activeSkyLighting(li)) {
+			snprintf(stats, sizeof(stats), "%s (w=%.2f, str=%.2f/%.2f) dir=%.2f %.2f %.2f sun=%.0f %.0f %.0f amb=%.0f %.0f %.0f",
+				gCustomLightOn ? "custom" : "sky", li.weight, gLightStrength, gLightStrengthApplied,
+				li.sunDir[0], li.sunDir[1], li.sunDir[2],
+				li.sunColor[0] * 255.0f, li.sunColor[1] * 255.0f, li.sunColor[2] * 255.0f,
+				li.ambientColor[0] * 255.0f, li.ambientColor[1] * 255.0f, li.ambientColor[2] * 255.0f);
+		} else {
+			snprintf(stats, sizeof(stats), "map's own (str=%.2f/%.2f)", gLightStrength, gLightStrengthApplied);
+		}
+		print("  World light: %s", stats);
+	}
 	if (gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size()) {
 		const auto& sh = gShaders[gCurrentShader];
 		if (!sh.passes.empty()) {
@@ -2689,6 +3231,7 @@ static const char* __cdecl cmdGet(void*, int, int argc, const char** argv) {
 		return i >= 1 && i <= count ? gShaders[i - 1].name.c_str() : "";
 	}
 	if (key == "mapsky") return gMapSkyName.c_str();
+	if (key == "light") return gCustomLightOn ? "custom" : (gMapLightOnly ? "map" : "sky");
 	float v;
 	if (key == "count") v = (float)count;
 	else if (key == "current") v = (float)(count ? gCurrentShader + 1 : 0);
@@ -2700,8 +3243,9 @@ static const char* __cdecl cmdGet(void*, int, int argc, const char** argv) {
 	else if (key == "skyquality") v = (float)gSkyQuality;
 	else if (key == "followmap") v = gFollowMap ? 1.0f : 0.0f;
 	else if (key == "mapstock") v = gMapStock ? 1.0f : 0.0f;
+	else if (key == "lightstrength") v = gLightStrength;
 	else {
-		print("MarmaladeSkies::Get(count | current | name [, number] | enabled | autocycle | horizonblend | gain | speed | skyquality | followmap | mapstock | mapsky)");
+		print("MarmaladeSkies::Get(count | current | name [, number] | enabled | autocycle | horizonblend | gain | speed | skyquality | followmap | mapstock | mapsky | light | lightstrength)");
 		return "";
 	}
 	snprintf(gResultBuf, sizeof(gResultBuf), "%g", v);
@@ -2730,6 +3274,9 @@ static void addCommands() {
 	addCommand(console, 0, "MarmaladeSkies::SetHorizonBlend", cmdSetHorizonBlend, 0);
 	addCommand(console, 0, "MarmaladeSkies::SetHaze", cmdSetHaze, 0);
 	addCommand(console, 0, "MarmaladeSkies::ResetHaze", cmdResetHaze, 0);
+	addCommand(console, 0, "MarmaladeSkies::SetLight", cmdSetLight, 0);
+	addCommand(console, 0, "MarmaladeSkies::ResetLight", cmdResetLight, 0);
+	addCommand(console, 0, "MarmaladeSkies::SetLightStrength", cmdSetLightStrength, 0);
 	addCommand(console, 0, "MarmaladeSkies::SetGain", cmdSetGain, 0);
 	addCommand(console, 0, "MarmaladeSkies::SetSpeed", cmdSetSpeed, 0);
 	addCommand(console, 0, "MarmaladeSkies::SetProjection", cmdSetProjection, 0);

@@ -1,6 +1,7 @@
 #version 120
 // stock_greysky.frag
 // MarmaladeSkies haze 171 187 206  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.750 0.433 0.500  158 152 142  56 64 79  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' greysky (A Dish Best Served Cold): a cold grey-blue day. Slate blue
 // overhead, paling to a blue-white horizon; a thin high layer of soft heaps, and a broken

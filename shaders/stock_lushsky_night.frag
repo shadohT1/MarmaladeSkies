@@ -1,6 +1,7 @@
 #version 120
 // stock_lushsky_night.frag
 // MarmaladeSkies haze 62 17 2 (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// MarmaladeSkies light 0.707 0.000 0.707  168 96 36  42 22 14  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' lushsky_night (Reliquary): the last of a sunset under broken cloud. Black
 // night above; heaps from low down to about 45 degrees up, lit gold on the side toward the sun in the

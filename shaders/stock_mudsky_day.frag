@@ -1,6 +1,7 @@
 #version 120
 // stock_mudsky_day.frag
 // MarmaladeSkies haze 214 188 143  (the clear horizon's colour: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.501 0.622 0.602  186 167 126  68 62 45  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudsky_day (mudWorld, 6 maps): a hazy khaki-yellow alien sky, paler and warmer
 // toward the horizon. A thin, broken deck of altocumulus: small puffs of about one size, set in soft rows

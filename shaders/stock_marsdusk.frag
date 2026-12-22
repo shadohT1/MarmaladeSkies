@@ -1,6 +1,7 @@
 #version 120
 // stock_marsdusk.frag
 // MarmaladeSkies haze 45 29 16  (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
+// MarmaladeSkies light -0.840 -0.392 0.375  140 108 76  36 28 22  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' marsdusk (Strung Out): a smoky Mars dusk. A broken deck of grey-brown
 // cloud covers the sky; low in the south-east the sun breaks through in a bright cream glow, its light
