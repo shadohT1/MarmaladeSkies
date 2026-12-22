@@ -1,6 +1,7 @@
 #version 120
 // MilkDrop-style 6-fold Kaleidoscope Feedback with beat-reactive geometry and wave ribbons.
 // Uses uPrevFrame (ping-pong FBO) -> projects onto 3D sky dome / cube / screen.
+// MarmaladeSkies haze 31 31 32 live  (the horizon glow's average, which the fog then follows through its colours)
 
 uniform float iTime;
 uniform float iTimeDelta;
@@ -8,6 +9,7 @@ uniform vec2 iResolution;
 uniform sampler2D iChannel0;
 uniform sampler2D uPrevFrame;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat;
+uniform int uProjection;
 
 varying vec2 vUv;
 
@@ -59,6 +61,9 @@ void main() {
     vec3 c2 = hsv2rgb(vec3(fract(iTime * 0.06 + 0.45 + uTreble * 0.2), 0.85, 1.0));
 
     col += (c1 * line1 * 0.34 + c2 * line2 * 0.30) * stepScale;
+    // Soft glow in the petals' colour over the last 12 degrees above the dome's horizon (r 0.49), black otherwise
+    float rim = smoothstep(0.397, 0.49, r) * (1.0 - smoothstep(0.49, 0.58, r));
+    if (uProjection == 0) col += hsv2rgb(vec3(fract(iTime * 0.06 + 0.34), 0.70, 1.0)) * rim * 0.016 * stepScale;
     col = min(col, vec3(3.0));
     gl_FragColor = vec4(col, 1.0);
 }

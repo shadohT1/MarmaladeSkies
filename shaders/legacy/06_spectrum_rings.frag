@@ -1,10 +1,13 @@
 #version 120
 // Clean, high-contrast 3D Radial Spectrum Cathedral sky.
 // Dark background so discs, flags, and players stay super readable while still pulsing to music.
+// MarmaladeSkies haze 22 31 61 (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat, uAlpha;
+uniform vec3 uHazeColor;
+uniform float uHorizonBlend;
 
 varying vec3 vRay;
 
@@ -38,6 +41,12 @@ void main() {
     float pulseR = fract(iTime * 0.35) * 1.45;
     float shock = exp(-abs(zenithAngle - pulseR) * 45.0) * (1.0 - pulseR / 1.5);
     col += vec3(0.3, 0.9, 1.0) * shock * (0.15 + uBass * 0.75 + uBeat * 0.9);
+
+    // Soft midnight-blue glow over the last 12 degrees above the horizon (d.z 0.208), and the horizon fog: exactly
+    // the haze colour at the horizon, where the far ground stands fully fogged. Under the ribbon, so it stays crisp.
+    float low = 1.0 - smoothstep(0.0, 0.208, d.z);
+    col += vec3(0.07, 0.09, 0.19) * low;
+    col = mix(col, uHazeColor, low * min(uHorizonBlend * 4.0, 1.0));
 
     // Subtle crisp waveform ribbon right above the horizon (seamless)
     float wave = (texture2D(iChannel0, vec2(mirAz, 0.75)).r - 0.5) * 2.0;

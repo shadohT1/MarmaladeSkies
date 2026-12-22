@@ -2,6 +2,7 @@
 // 06_milkdrop_mandala.frag
 // 1024x1024 HDR MilkDrop-style 8-fold Sacred Geometry & Liquid Glass Mandala.
 // Frame-rate independent feedback (identical brightness at 60 FPS and 300+ FPS).
+// MarmaladeSkies haze 30 21 31 live  (the horizon glow's average, which the fog then follows through its colours)
 
 uniform float iTime;
 uniform float iTimeDelta;
@@ -10,6 +11,7 @@ uniform sampler2D iChannel0;
 uniform sampler2D uPrevFrame;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat;
 uniform float uBassTime, uMidTime, uTrebleTime, uBeatTime;
+uniform int uProjection;
 
 varying vec2 vUv;
 
@@ -90,6 +92,10 @@ void main() {
 
     float heart = exp(-r * 24.0) * (0.05 + uBeat * 0.18);
     emit += mix(cA, vec3(1.0), 0.45) * heart;
+
+    // Soft glow in the petals' colour over the last 12 degrees above the dome's horizon (r 0.49), black otherwise
+    float rim = smoothstep(0.397, 0.49, r) * (1.0 - smoothstep(0.49, 0.58, r));
+    if (uProjection == 0) emit += palette(uMidTime * 0.04 + 0.66) * rim * 0.018;
 
     col += emit * step60;
     col = clamp(col, 0.0, 3.0);

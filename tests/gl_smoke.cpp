@@ -536,6 +536,147 @@ static void checkViewCache(char* camera) {
 	printf("Sky view cache direction, quality, reprojection and rate limit passed.\n");
 }
 
+// The live horizon colour: follows a change smoothly, never measures its own fog, hides a beat, respects SetHaze and
+// carries on through a crossfade.
+static void checkLiveHaze(char* camera) {
+	const int bundled = findShaderIndex("01_fractal_cathedral");
+	require(bundled >= 0 && gShaders[bundled].liveHaze && gShaders[bundled].useViewCache, "01's live haze tag is parsed");
+
+	// A flat sky with the usual fog: blue, orange from 100 s, and from 1000 s flashing white 2.2 times a second,
+	// fading like uBeat.
+	addFixtureShader("test_live_haze",
+		"#version 120\n"
+		"varying vec3 vRay; uniform float uAlpha, iTime, uHorizonBlend; uniform vec3 uHazeColor;\n"
+		"void main() {\n"
+		"    vec3 c = iTime < 100.0 ? vec3(0.2, 0.4, 0.8) : vec3(0.9, 0.3, 0.1);\n"
+		"    if (iTime > 1000.0) c = vec3(exp(-fract(iTime * 2.2) / 2.2 * 5.2));\n"
+		"    float fog = exp(-max(normalize(vRay).z, 0.0) * 6.5) * uHorizonBlend;\n"
+		"    gl_FragColor = vec4(mix(c, uHazeColor, clamp(fog, 0.0, 1.0)), uAlpha);\n"
+		"}\n");
+	const int live = (int)gShaders.size() - 1;
+	ShaderEntry& sh = gShaders[live];
+	sh.useViewCache = sh.hasHaze = sh.liveHaze = true;
+	const float tag[3] = { 0.0f, 1.0f, 0.0f }, blue[3] = { 0.2f, 0.4f, 0.8f }, orange[3] = { 0.9f, 0.3f, 0.1f };
+	memcpy(sh.haze, tag, sizeof(tag));
+	gMapHaze[0] = gMapHaze[1] = gMapHaze[2] = 0.5f;
+	gHorizonBlend = 1.0f; // all fog at the horizon: a measurement that saw the fog would only find the tag again
+	gSpeed = 0.0f;        // the test sets iTime
+	gFadeSec = 0.0f;
+	gFadeT = 1.0f;
+	gPrevShader = -1;
+	switchToShader(live);
+
+	// The state the measurement touches, as another plugin might leave it.
+	GLuint otherBuffer = 0;
+	glfn.glGenBuffers(1, &otherBuffer);
+	glfn.glBindBuffer(GL_PIXEL_PACK_BUFFER, otherBuffer);
+	glPixelStorei(GL_PACK_ALIGNMENT, 2);
+	glPixelStorei(GL_PACK_ROW_LENGTH, 77);
+
+	float h[3], last[3], biggest = 0.0f;
+	auto near3 = [](const float a[3], const float b[3], float tol) {
+		return fabsf(a[0] - b[0]) < tol && fabsf(a[1] - b[1]) < tol && fabsf(a[2] - b[2]) < tol;
+	};
+	auto frames = [&](int n, int fps = 20) {
+		for (int i = 0; i < n; ++i) {
+			activeHazeColor(last);
+			QueryPerformanceCounter(&gLastTime);
+			gLastTime.QuadPart -= gFreq.QuadPart / fps;
+			renderMarmaladeSkies(camera);
+			activeHazeColor(h);
+			for (int c = 0; c < 3; ++c) biggest = (std::max)(biggest, fabsf(h[c] - last[c]));
+		}
+	};
+	gElapsed = 10.0;
+	require(activeHazeColor(h) && near3(h, tag, 1e-5f), "a live sky starts from its tag");
+	frames(1);
+	require(near3(h, tag, 1e-5f), "the first frame still shows the tag's colour");
+	frames(200);
+	if (!near3(h, blue, 0.01f)) fprintf(stderr, "live haze %.3f %.3f %.3f\n", h[0], h[1], h[2]);
+	require(near3(h, blue, 0.01f), "the fog reaches the sky's own colour and does not measure itself");
+	requireNoGlError("live haze");
+	GLint buffer = 0, align = 0, row = 0;
+	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &buffer);
+	glGetIntegerv(GL_PACK_ALIGNMENT, &align);
+	glGetIntegerv(GL_PACK_ROW_LENGTH, &row);
+	require((GLuint)buffer == otherBuffer && align == 2 && row == 77, "live haze restores the pixel pack state");
+	glfn.glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+
+	gElapsed = 200.0; // the sky changes in one frame
+	biggest = 0.0f;
+	frames(10);
+	require(h[0] > 0.21f && h[0] < 0.5f, "the fog is on its way half a second after the sky changed");
+	frames(200);
+	require(near3(h, orange, 0.01f), "the fog reaches the changed sky's colour");
+	require(biggest < 0.045f, "the fog jumped with the sky"); // LIVE_HAZE_TAU gives 0.037
+	const float drift = biggest;
+
+	float low = 1.0f, high = 0.0f;
+	for (int i = 0; i < 2000; ++i) {
+		gElapsed = 1000.001 + i * 0.01;
+		frames(1, 100);
+		if (i >= 1000) { low = (std::min)(low, h[0]); high = (std::max)(high, h[0]); }
+	}
+	// LIVE_HAZE_TAU leaves 0.088 of a whole black-to-white flash; no sky flashes nearly that hard.
+	require(high - low < 0.10f, "a black-to-white beat shows in the fog");
+
+	gElapsed = 200.0;
+	frames(200);
+	const char* rgb[] = { "SetHaze", "10", "20", "30" };
+	const char* mapArg[] = { "SetHaze", "map" };
+	cmdSetHaze(NULL, 0, 4, rgb);
+	frames(3);
+	require(activeHazeColor(h) && fabsf(h[2] - 30.0f / 255.0f) < 1e-4f, "SetHaze(r, g, b) beats the live colour");
+	cmdSetHaze(NULL, 0, 2, mapArg);
+	frames(3);
+	require(!activeHazeColor(h) && h[0] == 0.5f, "SetHaze(map) beats the live colour");
+	cmdResetHaze(NULL, 0, 1, NULL);
+	require(activeHazeColor(h) && near3(h, orange, 0.01f), "ResetHaze returns to the live colour");
+
+	gFadeSec = 2.0f;
+	switchToShader(findShaderIndex("stock_litesky"));
+	require(activeHazeColor(h) && near3(h, orange, 0.01f), "a crossfade starts from the outgoing sky's live colour");
+	biggest = 0.0f;
+	frames(45);
+	const float lite[3] = { 192.0f / 255.0f, 214.0f / 255.0f, 212.0f / 255.0f };
+	require(near3(h, lite, 1e-4f) && biggest < 0.03f, "the fog fades from the live colour to the next sky's tag");
+	switchToShader(live);
+	require(activeHazeColor(h) && near3(h, lite, 1e-4f), "a crossfade to a live sky starts from the outgoing colour");
+	biggest = 0.0f;
+	frames(200);
+	require(near3(h, orange, 0.01f) && biggest < 0.05f, "a crossfade ends at the live colour without a jump");
+	requireNoGlError("live haze crossfade");
+
+	// A flat sky is measured from its image on the dome: without its fog, and not added up in the additive blend mode.
+	addFixtureShader("test_live_flat", "#version 120\nvoid main() { gl_FragColor = vec4(0.6, 0.2, 0.4, 1.0); }\n");
+	const int flat = (int)gShaders.size() - 1;
+	gShaders[flat].project2D = gShaders[flat].hasHaze = gShaders[flat].liveHaze = true;
+	memcpy(gShaders[flat].haze, tag, sizeof(tag));
+	gFadeSec = 0.0f;
+	gBlendMode = 1;
+	switchToShader(flat);
+	frames(200);
+	const float own[3] = { 0.6f, 0.2f, 0.4f };
+	require(near3(h, own, 0.01f), "the fog reaches a flat sky's own colour");
+	require(gBlendMode == 1 && gHorizonBlend == 1.0f, "measuring leaves the blend settings alone");
+	// 50 ms a frame measures on every third one, so three frames cover it.
+	const GLenum state[] = { GL_VIEWPORT, GL_CURRENT_PROGRAM, GL_ACTIVE_TEXTURE, GL_TEXTURE_BINDING_2D, GL_BLEND, 0x8CA6 /* framebuffer */ };
+	GLint was[6][4] = {}, now[6][4] = {};
+	glEnable(GL_BLEND);
+	for (int i = 0; i < 6; ++i) glGetIntegerv(state[i], was[i]);
+	const unsigned asked = gLiveHaze[gActivePair].askedAt;
+	frames(3);
+	for (int i = 0; i < 6; ++i) glGetIntegerv(state[i], now[i]);
+	require(gLiveHaze[gActivePair].askedAt != asked && memcmp(was, now, sizeof(was)) == 0, "measuring restores the OpenGL state");
+	requireNoGlError("live haze of a flat sky");
+	printf("Live haze: biggest 50 ms step %.4f after a sudden change, beat ripple %.4f, no self-measurement.\n", drift, high - low);
+	resetPrefsToDefaults();
+	gFadeT = 1.0f;
+	gPrevShader = -1;
+}
+
 int main(int argc, char** argv) {
 	float parsed = 0;
 	require(!parseFiniteFloat("NaN", parsed) && !parseFiniteFloat("inf", parsed) &&
@@ -709,9 +850,11 @@ int main(int argc, char** argv) {
 	// Haze: SetHaze's colour, else the sky's own "MarmaladeSkies haze" tag (blended through a crossfade), else the map's
 	{
 		const int tagged = findShaderIndex("stock_litesky");
-		int plain = -1;
-		for (int i = 0; i < (int)gShaders.size() && plain < 0; ++i) if (!gShaders[i].hasHaze) plain = i;
-		require(tagged >= 0 && plain >= 0 && gShaders[tagged].hasHaze &&
+		// Its own sky without a tag, so the check holds when every bundled sky has one.
+		addFixtureShader("test_no_haze_tag",
+			"#version 120\nuniform float uAlpha;\nvoid main() { gl_FragColor = vec4(0.0, 0.0, 0.0, uAlpha); }\n");
+		const int plain = (int)gShaders.size() - 1;
+		require(tagged >= 0 && !gShaders[plain].hasHaze && gShaders[tagged].hasHaze && !gShaders[tagged].liveHaze &&
 			fabsf(gShaders[tagged].haze[0] - 192.0f / 255.0f) < 1e-4f && fabsf(gShaders[tagged].haze[2] - 212.0f / 255.0f) < 1e-4f,
 			"stock_litesky's haze tag is parsed");
 		gMapHaze[0] = gMapHaze[1] = gMapHaze[2] = 0.5f;
@@ -723,6 +866,9 @@ int main(int argc, char** argv) {
 		gCurrentShader = tagged; gPrevShader = plain; gFadeT = 0.5f;
 		require(activeHazeColor(h) && fabsf(h[1] - (0.5f + 214.0f / 255.0f) * 0.5f) < 1e-4f,
 			"the fog blends between the skies' colours through a crossfade");
+		gFadeT = 0.75f; // the skies are 84% across here
+		require(activeHazeColor(h) && fabsf(h[1] - (0.5f + (214.0f / 255.0f - 0.5f) * 0.84375f)) < 1e-4f,
+			"the fog keeps pace with the skies through a crossfade");
 		gFadeT = 1.0f; gPrevShader = -1;
 		const char* mapArg[] = { "SetHaze", "map" };
 		cmdSetHaze(NULL, 0, 2, mapArg);
@@ -740,6 +886,7 @@ int main(int argc, char** argv) {
 		DeleteFileA(iniPath.c_str());
 		resetPrefsToDefaults();
 	}
+	checkLiveHaze(camera);
 
 	// Lighting: all 16 stock skies carry light tags; crossfades blend colour/dir and weight; SetLight/ResetLight/ini;
 	// MarmaladeSkies_GetLighting ABI; Planet sync dims/tints shapes without brightening past the map's own Planet.

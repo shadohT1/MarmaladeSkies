@@ -2,6 +2,7 @@
 // 02_milkdrop_fluid_warp.frag
 // MilkDrop 2-inspired 16-bit HDR curl-fluid advection + chromatic trails + laser ribbons
 // + orbiting plasma emitters. Frame-rate independent from 30 to 1000 FPS.
+// MarmaladeSkies haze 32 30 31 live  (the horizon glow's average, which the fog then follows through its colours)
 
 uniform float iTime;
 uniform float iTimeDelta;
@@ -10,6 +11,7 @@ uniform sampler2D iChannel0;
 uniform sampler2D uPrevFrame;
 uniform float uBass, uMid, uTreble, uEnergy, uBeat;
 uniform float uBassTime, uMidTime, uTrebleTime, uBeatTime;
+uniform int uProjection;
 
 varying vec2 vUv;
 
@@ -106,6 +108,10 @@ void main() {
     float pulse = fract(uBeatTime * 0.32);
     float shock = exp(-abs(r - pulse * 0.48) * 140.0) * (1.0 - pulse) * (0.15 + uBeat * 0.75);
     emit += vec3(0.8, 0.95, 1.0) * shock * 0.14;
+
+    // 7. Soft glow in the outer ring's colour over the last 12 degrees above the dome's horizon (r 0.49), black otherwise
+    float rim = smoothstep(0.397, 0.49, r) * (1.0 - smoothstep(0.49, 0.58, r));
+    if (uProjection == 0) emit += hsv2rgb(vec3(fract(uMidTime * 0.035 + 0.52), 0.70, 1.0)) * rim * 0.016;
 
     col += emit * step60;
     col = min(col, vec3(3.0));

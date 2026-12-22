@@ -2,6 +2,7 @@
 // 07_solar_corona.frag (v0.3)
 // 3D volumetric solar magnetic loops & plasma filaments with monotonic audio clocks
 // and horizon fog blending.
+// MarmaladeSkies haze 39 1 4  (the horizon's average colour: the world's fog fades into it, not the map's)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
@@ -77,7 +78,9 @@ void main() {
     vec3 bg = vec3(0.02, 0.005, 0.012);
     vec3 col = aces(bg + accum * 1.45);
 
-    float fog = exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
 
     gl_FragColor = vec4(col, uAlpha);

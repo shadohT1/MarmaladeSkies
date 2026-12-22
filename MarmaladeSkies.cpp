@@ -143,6 +143,11 @@ static void print(const char* fmt, const char* a = "", const char* b = "") {
 #define GL_ONE_MINUS_CONSTANT_ALPHA       0x8004
 #define GL_BLEND_COLOR                    0x8005
 #endif
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER              0x88EB
+#define GL_PIXEL_PACK_BUFFER_BINDING      0x88ED
+#define GL_STREAM_READ                    0x88E1
+#endif
 
 typedef char GLchar;
 typedef GLuint(APIENTRY* PFNGLCREATESHADERPROC)(GLenum);
@@ -173,6 +178,10 @@ typedef void(APIENTRY* PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
 typedef void(APIENTRY* PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef GLenum(APIENTRY* PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
 typedef void(APIENTRY* PFNGLDELETEFRAMEBUFFERSPROC)(GLsizei, const GLuint*);
+typedef void(APIENTRY* PFNGLGENBUFFERSPROC)(GLsizei, GLuint*);
+typedef void(APIENTRY* PFNGLBINDBUFFERPROC)(GLenum, GLuint);
+typedef void(APIENTRY* PFNGLBUFFERDATAPROC)(GLenum, ptrdiff_t, const void*, GLenum);
+typedef void(APIENTRY* PFNGLGETBUFFERSUBDATAPROC)(GLenum, ptrdiff_t, ptrdiff_t, void*);
 
 struct GLFuncs {
 	PFNGLCREATESHADERPROC glCreateShader;
@@ -203,8 +212,13 @@ struct GLFuncs {
 	PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D;
 	PFNGLCHECKFRAMEBUFFERSTATUSPROC glCheckFramebufferStatus;
 	PFNGLDELETEFRAMEBUFFERSPROC glDeleteFramebuffers;
+	PFNGLGENBUFFERSPROC glGenBuffers;
+	PFNGLBINDBUFFERPROC glBindBuffer;
+	PFNGLBUFFERDATAPROC glBufferData;
+	PFNGLGETBUFFERSUBDATAPROC glGetBufferSubData;
 	bool hasShaders;
 	bool hasFbo;
+	bool hasPbo;
 };
 
 static GLFuncs glfn;
@@ -245,6 +259,10 @@ static bool loadGLFuncs() {
 	LOAD_GL(glUniform4f, PFNGLUNIFORM4FPROC);
 	LOAD_GL(glUniform3fv, PFNGLUNIFORM3FVPROC);
 	LOAD_GL(glActiveTexture, PFNGLACTIVETEXTUREPROC);
+	LOAD_GL(glGenBuffers, PFNGLGENBUFFERSPROC);
+	LOAD_GL(glBindBuffer, PFNGLBINDBUFFERPROC);
+	LOAD_GL(glBufferData, PFNGLBUFFERDATAPROC);
+	LOAD_GL(glGetBufferSubData, PFNGLGETBUFFERSUBDATAPROC);
 
 #define LOAD_GL_EXT(name, type) glfn.name = (type)getGLProc(#name, #name "EXT")
 	LOAD_GL_EXT(glBlendColor, PFNGLBLENDCOLORPROC);
@@ -265,6 +283,9 @@ static bool loadGLFuncs() {
 
 	glfn.hasFbo = glfn.hasShaders && glfn.glGenFramebuffers && glfn.glBindFramebuffer &&
 		glfn.glFramebufferTexture2D && glfn.glCheckFramebufferStatus && glfn.glDeleteFramebuffers;
+
+	glfn.hasPbo = glfn.hasFbo && glfn.glGenBuffers && glfn.glBindBuffer && glfn.glBufferData &&
+		glfn.glGetBufferSubData;
 
 	return glfn.hasShaders;
 }
@@ -395,7 +416,8 @@ SKY_WARP
 "    vec3 col = texture2D(uTex, uv).rgb;\n"
 "    if (uHdr != 0) col = aces(col);\n"
 "    if (uHorizonBlend > 0.001 && uProjection != 2) {\n"
-"        float fog = exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend;\n"
+"        // Exactly the haze colour at the horizon, fading into the sky's own over 12 degrees (d.z 0.208).\n"
+"        float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));\n"
 "        col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));\n"
 "    }\n"
 "    gl_FragColor = vec4(col, uAlpha);\n"
@@ -451,7 +473,7 @@ struct ShaderProgram {
 	GLint locAudio, locPrevFrame;
 	GLint locBass, locMid, locTreble, locEnergy, locBeat;
 	GLint locBassTime, locMidTime, locTrebleTime, locBeatTime;
-	GLint locHazeColor, locHorizonBlend, locAlpha;
+	GLint locHazeColor, locHorizonBlend, locAlpha, locProjection;
 	GLint locCamFwd, locCamRight, locCamUp;
 };
 
@@ -470,6 +492,7 @@ struct ShaderEntry : ShaderProgram {
 	int viewQuality;   // "MarmaladeSkies quality N" in the source: percent for soft skies, 0 = 100
 	bool hasHaze;      // "MarmaladeSkies haze r g b" in the source: the sky's own horizon colour, for the fog
 	float haze[3];
+	bool liveHaze;     // "live" after that tag: the colour changes, so follow it (haze is where it starts)
 	bool hasLight;     // "MarmaladeSkies light dx dy dz sr sg sb ar ag ab": sun dir, sun & ambient RGB (0..255)
 	float lightDir[3];
 	float lightSun[3];
@@ -624,11 +647,30 @@ struct SkyView {
 	float fwd[3], right[3], up[3];   // its camera, time and audio
 	double elapsed;
 	AudioSnapshot snap;
+	float haze[3];
 	float dt;
 	int frame;
 };
 static const int VIEW_STRIPS = 8;
 static SkyView gSkyView[2] = {};
+
+// The live horizon colour of each pair's sky, for skies whose haze tag says "live". The sky is drawn small, all round
+// at 0-2 degrees up and without its fog, and read back a few frames later (measureLiveHaze). Two smoothing stages
+// follow it (stepLiveHaze): the fog drifts after the sky, and a beat does not show in it.
+struct LiveHaze {
+	int shader = -1;                 // the sky this belongs to
+	float target[3] = {}, mid[3] = {}, color[3] = {}; // last measured, first stage, the fog's colour
+	GLuint pbo = 0;
+	bool pending = false;            // a readback is on its way
+	unsigned askedAt = 0;
+	double sinceAsked = 0.0;
+};
+static LiveHaze gLiveHaze[2];
+static const float LIVE_HAZE_TAU = 0.35f;      // seconds, each of the two stages: the fog trails the sky by 0.7 s
+static const double LIVE_HAZE_INTERVAL = 0.05; // seconds between measurements
+static const int LIVE_HAZE_W = 128, LIVE_HAZE_H = 4, LIVE_HAZE_FACES = 8;
+static const GLuint TEX_ID_LIVE_HAZE = 0x4D530050u;
+static GLuint gLiveHazeFbo = 0;
 static double gLastAudioUploadTime = -1.0;
 
 static LARGE_INTEGER gFreq, gLastTime;
@@ -812,6 +854,7 @@ static void populateUniforms(ShaderProgram& e) {
 	e.locBeatTime = glfn.glGetUniformLocation(p, "uBeatTime");
 	e.locHazeColor = glfn.glGetUniformLocation(p, "uHazeColor");
 	e.locHorizonBlend = glfn.glGetUniformLocation(p, "uHorizonBlend");
+	e.locProjection = glfn.glGetUniformLocation(p, "uProjection");
 	e.locAlpha = glfn.glGetUniformLocation(p, "uAlpha");
 	e.locCamFwd = glfn.glGetUniformLocation(p, "uCamForward");
 	e.locCamRight = glfn.glGetUniformLocation(p, "uCamRight");
@@ -996,9 +1039,11 @@ static void scanShaderDir(const char* dir, const char* namePrefix) {
 		static const char HAZE_TAG[] = "MarmaladeSkies haze ";
 		tag = src.find(HAZE_TAG);
 		int hr = 0, hg = 0, hb = 0;
+		char live[8] = "";
 		if (tag != std::string::npos &&
-			sscanf_s(src.c_str() + tag + sizeof(HAZE_TAG) - 1, "%d %d %d", &hr, &hg, &hb) == 3) {
+			sscanf_s(src.c_str() + tag + sizeof(HAZE_TAG) - 1, "%d %d %d %7s", &hr, &hg, &hb, live, (unsigned)sizeof(live)) >= 3) {
 			entry.hasHaze = true;
+			entry.liveHaze = strcmp(live, "live") == 0;
 			entry.haze[0] = (float)(hr < 0 ? 0 : (hr > 255 ? 255 : hr)) / 255.0f;
 			entry.haze[1] = (float)(hg < 0 ? 0 : (hg > 255 ? 255 : hg)) / 255.0f;
 			entry.haze[2] = (float)(hb < 0 ? 0 : (hb > 255 ? 255 : hb)) / 255.0f;
@@ -1218,6 +1263,7 @@ static bool ensureSkyView(int pair, int width, int height, bool& resized) {
 
 static void queuePairClear(int pair) {
 	if (pair < 0 || pair > 1) return;
+	gLiveHaze[pair].shader = -1; // the next sky here starts from its own tag
 	gPairFrame[pair] = 0;
 	gPairAccumDt[pair] = 0.0;
 	gPendingFboClearMask |= (1u << gPairPing[pair]) | (1u << gPairPong[pair]);
@@ -1276,6 +1322,8 @@ static bool ensureGLReady() {
 
 		clearShaders(false);
 		gSkyView[0] = gSkyView[1] = {}; // these objects died with the old context
+		gLiveHaze[0] = gLiveHaze[1] = LiveHaze();
+		gLiveHazeFbo = 0;
 		gAudioTex = 0;
 		gLastAudioUploadTime = -1.0;
 		gProjectProg = 0;
@@ -1454,6 +1502,7 @@ static void bindShaderUniforms(const ShaderProgram& sh, int frame, float dt, flo
 	if (sh.locBeatTime >= 0) glfn.glUniform1f(sh.locBeatTime, gSnap.beatTime);
 	if (sh.locHazeColor >= 0) glfn.glUniform3f(sh.locHazeColor, haze[0], haze[1], haze[2]);
 	if (sh.locHorizonBlend >= 0) glfn.glUniform1f(sh.locHorizonBlend, gHorizonBlend);
+	if (sh.locProjection >= 0) glfn.glUniform1i(sh.locProjection, gProjection);
 	if (sh.locAlpha >= 0) glfn.glUniform1f(sh.locAlpha, alphaVal);
 	if (sh.locCamFwd >= 0) glfn.glUniform3f(sh.locCamFwd, camFwd[0], camFwd[1], camFwd[2]);
 	if (sh.locCamRight >= 0) glfn.glUniform3f(sh.locCamRight, camRight[0], camRight[1], camRight[2]);
@@ -1580,9 +1629,10 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		cross3(v.right, v.up, n.invZ);
 		if (dot3(n.invZ, camFwd) < 0.0f)
 			for (int i = 0; i < 3; ++i) { n.invX[i] = -n.invX[i]; n.invY[i] = -n.invY[i]; n.invZ[i] = -n.invZ[i]; }
-		// Every strip uses the time and audio of the redraw's start, so strips meet without seams.
+		// Every strip uses the time, audio and haze of the redraw's start, so strips meet without seams.
 		v.elapsed = gElapsed;
 		v.snap = gSnap;
+		memcpy(v.haze, haze, sizeof(v.haze));
 		v.dt = dt;
 		v.frame = gPairFrame[pair];
 		glfn.glActiveTexture(GL_TEXTURE0);
@@ -1605,7 +1655,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		std::swap(gElapsed, v.elapsed); // bindShaderUniforms reads the globals
 		std::swap(gSnap, v.snap);
 		bindShaderUniforms(sh, v.frame, v.dt, (float)v.width, (float)v.height, 1.0f,
-			v.fwd, v.right, v.up, haze);
+			v.fwd, v.right, v.up, v.haze);
 		std::swap(gElapsed, v.elapsed);
 		std::swap(gSnap, v.snap);
 		// Vertical strips: each crosses the horizon, where most skies spend their time, so
@@ -1724,20 +1774,134 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 	if (advanced && frame < INT_MAX) ++frame;
 }
 
+// Moves a pair's fog colour toward its sky's last measured one. Once a frame; activeHazeColor only reads.
+static void stepLiveHaze(int pair, int shader, float dt) {
+	LiveHaze& h = gLiveHaze[pair];
+	const ShaderEntry& sh = gShaders[shader];
+	if (!sh.liveHaze) return;
+	if (h.shader != shader) {
+		h.shader = shader;
+		h.pending = false; // a readback still on its way is the last sky's
+		h.sinceAsked = LIVE_HAZE_INTERVAL;
+		for (int i = 0; i < 3; ++i) h.target[i] = h.mid[i] = h.color[i] = sh.haze[i];
+	}
+	const float a = 1.0f - expf(-dt / LIVE_HAZE_TAU);
+	for (int i = 0; i < 3; ++i) {
+		h.mid[i] += (h.target[i] - h.mid[i]) * a;
+		h.color[i] += (h.mid[i] - h.color[i]) * a;
+	}
+}
+
+// Collects the last readback and asks for the next. Call between saving and restoring the OpenGL state, after
+// stepLiveHaze; only the pixel pack state is saved here. Without buffer objects the fog keeps the tag's colour.
+static void measureLiveHaze(int pair, float dt, GLint prevFbo) {
+	LiveHaze& h = gLiveHaze[pair];
+	if (h.shader < 0 || h.shader >= (int)gShaders.size() || !glfn.hasPbo) return;
+	const ShaderEntry& sh = gShaders[h.shader];
+	h.sinceAsked += dt;
+	// A flat sky is measured from its finished image, as wrapped onto the dome; flat on the screen it has no horizon.
+	// ponytail: multipass folders and skies that read the screen position keep their tag's colour.
+	const bool flat = (sh.usesFeedback || sh.project2D) && sh.passes.empty() && gProjectProg && gProjection != 2;
+	if (!sh.liveHaze || !(sh.useViewCache || flat) || gCustomHazeOn || gMapHazeOnly || h.sinceAsked < LIVE_HAZE_INTERVAL) return;
+	// Read only what the GPU has long finished, so the frame does not wait for it.
+	if (h.pending && gFrameCounter - h.askedAt < 3) return;
+
+	GLint prevPack = 0, prevAlign = 4, prevRowLen = 0, prevSkipPix = 0, prevSkipRows = 0;
+	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &prevPack);
+	glGetIntegerv(GL_PACK_ALIGNMENT, &prevAlign);
+	glGetIntegerv(GL_PACK_ROW_LENGTH, &prevRowLen);
+	glGetIntegerv(GL_PACK_SKIP_PIXELS, &prevSkipPix);
+	glGetIntegerv(GL_PACK_SKIP_ROWS, &prevSkipRows);
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+	glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+	glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+
+	unsigned char px[LIVE_HAZE_W * LIVE_HAZE_H * 4];
+	if (!h.pbo) {
+		glfn.glGenBuffers(1, &h.pbo);
+		glfn.glBindBuffer(GL_PIXEL_PACK_BUFFER, h.pbo);
+		glfn.glBufferData(GL_PIXEL_PACK_BUFFER, sizeof(px), NULL, GL_STREAM_READ);
+	}
+	glfn.glBindBuffer(GL_PIXEL_PACK_BUFFER, h.pbo);
+	if (h.pending) {
+		glfn.glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, sizeof(px), px);
+		unsigned sum[3] = {};
+		for (size_t i = 0; i < sizeof(px); ++i) if (i % 4 < 3) sum[i % 4] += px[i];
+		for (int i = 0; i < 3; ++i) h.target[i] = (float)sum[i] / (255.0f * LIVE_HAZE_W * LIVE_HAZE_H);
+		h.pending = false;
+	}
+
+	glfn.glActiveTexture(GL_TEXTURE0);
+	bool ready = gLiveHazeFbo != 0;
+	if (!ready) {
+		glBindTexture(GL_TEXTURE_2D, TEX_ID_LIVE_HAZE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, LIVE_HAZE_W, LIVE_HAZE_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+		glfn.glGenFramebuffers(1, &gLiveHazeFbo);
+	}
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, gLiveHazeFbo);
+	if (!ready) {
+		glfn.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, TEX_ID_LIVE_HAZE, 0);
+		ready = glfn.glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		if (!ready) glfn.hasPbo = false; // do not try again: the fog keeps the tags' colours
+	}
+	if (ready) {
+		glDisable(GL_BLEND);
+		glBindTexture(GL_TEXTURE_2D, gAudioTex);
+		glfn.glUseProgram(sh.program);
+		// Without its fog, and with the fixed tag as uHazeColor, the sky cannot see the colour measured from it.
+		const float blend = gHorizonBlend;
+		const int mode = gBlendMode;
+		gHorizonBlend = 0.0f;
+		gBlendMode = 0; // drawProjectedTexture would add to the last measurement
+		const float up = tanf(0.0174532925f), half = tanf(3.14159265f / LIVE_HAZE_FACES);
+		const int w = LIVE_HAZE_W / LIVE_HAZE_FACES;
+		for (int f = 0; f < LIVE_HAZE_FACES; ++f) {
+			const float az = ((float)f + 0.5f) * 6.2831853f / LIVE_HAZE_FACES, c = cosf(az), s = sinf(az);
+			const float F[3] = { c, s, up }, R[3] = { -s * half, c * half, 0.0f }, U[3] = { 0.0f, 0.0f, up };
+			glViewport(f * w, 0, w, LIVE_HAZE_H);
+			if (flat) {
+				drawProjectedTexture(gFboTex[sh.usesFeedback ? gPairPing[pair] : gPairPong[pair]], sh.usesFeedback && gFboHdr,
+					1.0f, false, F, R, U, sh.haze);
+				continue;
+			}
+			bindShaderUniforms(sh, gPairFrame[pair], dt, (float)LIVE_HAZE_W, (float)LIVE_HAZE_H, 1.0f, F, R, U, sh.haze);
+			drawFullscreenQuad();
+		}
+		gHorizonBlend = blend;
+		gBlendMode = mode;
+		glReadPixels(0, 0, LIVE_HAZE_W, LIVE_HAZE_H, GL_RGBA, GL_UNSIGNED_BYTE, NULL); // into the buffer: returns at once
+		h.pending = true;
+		h.askedAt = gFrameCounter;
+	}
+	h.sinceAsked = 0.0;
+
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+	glfn.glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)prevPack);
+	glPixelStorei(GL_PACK_ALIGNMENT, prevAlign);
+	glPixelStorei(GL_PACK_ROW_LENGTH, prevRowLen);
+	glPixelStorei(GL_PACK_SKIP_PIXELS, prevSkipPix);
+	glPixelStorei(GL_PACK_SKIP_ROWS, prevSkipRows);
+}
+
+// A sky's own fog colour: the live one once it has started, else its tag; the map's for a sky without a tag.
+static const float* skyHazeColor(int pair, int shader) {
+	if (gMapHazeOnly || shader < 0 || shader >= (int)gShaders.size() || !gShaders[shader].hasHaze) return gMapHaze;
+	const bool live = gShaders[shader].liveHaze && gLiveHaze[pair].shader == shader;
+	return live ? gLiveHaze[pair].color : gShaders[shader].haze;
+}
+
 // The fog colour for the sky and the world: SetHaze's, else the sky's own (blended through a crossfade so the fog
 // never jumps), else the map's. Returns false when it is just the map's, which then needs no writing back.
 static bool activeHazeColor(float out[3]) {
 	if (gCustomHazeOn) { memcpy(out, gCustomHaze, sizeof(gCustomHaze)); return true; }
-	const float* cur = gMapHaze;
-	const float* prev = gMapHaze;
-	if (!gMapHazeOnly && gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size() &&
-		gShaders[gCurrentShader].hasHaze)
-		cur = gShaders[gCurrentShader].haze;
-	if (!gMapHazeOnly && gFadeT < 1.0f && gPrevShader >= 0 && gPrevShader < (int)gShaders.size() &&
-		gShaders[gPrevShader].hasHaze)
-		prev = gShaders[gPrevShader].haze;
+	const float* cur = skyHazeColor(gActivePair, gCurrentShader);
+	const float* prev = gFadeT < 1.0f ? skyHazeColor(gPrevPair, gPrevShader) : gMapHaze;
 	const float t = gFadeT < 1.0f ? (gFadeT < 0.0f ? 0.0f : gFadeT) : 1.0f;
-	for (int i = 0; i < 3; ++i) out[i] = prev[i] + (cur[i] - prev[i]) * t;
+	const float w = t * t * (3.0f - 2.0f * t); // the skies' own crossfade curve, or the fog trails them as a greyer band
+	for (int i = 0; i < 3; ++i) out[i] = prev[i] + (cur[i] - prev[i]) * w;
 	return cur != gMapHaze || prev != gMapHaze;
 }
 
@@ -2221,6 +2385,14 @@ static void renderMarmaladeSkies(char* camera) {
 		renderShaderPass(gShaders[gCurrentShader], gActivePair, fdt, vp, prevFbo, gAlpha, false,
 			camFwd, camRight, camUp, activeHaze);
 	}
+
+	// Moves the fog for the next frame: this frame's sky and world already share one colour.
+	if (crossfading) {
+		stepLiveHaze(gPrevPair, gPrevShader, fdt);
+		measureLiveHaze(gPrevPair, fdt, prevFbo);
+	}
+	stepLiveHaze(gActivePair, gCurrentShader, fdt);
+	measureLiveHaze(gActivePair, fdt, prevFbo);
 
 	// Restore OpenGL state cleanly
 	glPixelStorei(GL_UNPACK_ALIGNMENT, prevUnpackAlign);

@@ -1,6 +1,7 @@
 #version 120
 // Classic MilkDrop-style iterative warp + decay feedback vortex.
 // Uses uPrevFrame (ping-pong FBO) and projects onto the 3D sky dome (or cube/screen).
+// MarmaladeSkies haze 27 35 43 live  (starts at the horizon's average colour, then follows it through every hue)
 
 uniform float iTime;
 uniform float iTimeDelta;

@@ -2,6 +2,7 @@
 // 03_galactic_supernova.frag (v0.3)
 // 360-degree deep-space volumetric spiral galaxy, gravitational accretion halo,
 // relativistic polar jets, 3-layer starfield, monotonic audio clocks & horizon fog harmony.
+// MarmaladeSkies haze 47 24 81 (the horizon glow's average round the sky: the world's fog fades into it, not the map's)
 
 uniform float iTime;
 uniform sampler2D iChannel0;
@@ -138,8 +139,14 @@ void main() {
         col += vec3(0.35, 0.82, 1.0) * jetBeam * (0.35 + uBass * 0.9 + uBeat * 1.5);
     }
 
+    // Soft glow in the nebula's violet over the last 12 degrees above the horizon, black otherwise.
+    float low = 1.0 - smoothstep(0.0, 0.208, d.z);
+    col += vec3(0.10, 0.06, 0.16) * low;
+
     vec3 finalCol = aces(col);
-    float fog = exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (d.z 0.208).
+    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, low * min(uHorizonBlend * 4.0, 1.0));
     finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
 
     gl_FragColor = vec4(finalCol, uAlpha);

@@ -2,6 +2,7 @@
 // Written in native Shadertoy `mainImage` format (GLSL 330 compatibility wrapper).
 // Inspired by Kali's "Star Nest" volumetric fractal starfield. A slow drift through dark
 // space; the music only breathes brightness into it.
+// MarmaladeSkies haze 23 19 24 live  (starts at the horizon's average colour, then follows the stars passing through)
 
 const float TILE = 0.85;
 
@@ -53,8 +54,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     col = (col * 0.65 + col * col * 1.5) * vec3(0.72, 0.9, 1.35);
     col = aces(col * (1.0 + 0.35 * uEnergy + 0.3 * uBeat));
 
-    // Smooth horizon fog blend into Tribes map haze
-    float fog = exp(-max(normalize(vRay).z, 0.0) * 6.5) * uHorizonBlend;
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
+    // fading into the sky's own colour over 12 degrees (dir.z 0.208).
+    float fog = max(exp(-max(dir.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, dir.z)) * min(uHorizonBlend * 4.0, 1.0));
     col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
 
     fragColor = vec4(col, 1.0);
