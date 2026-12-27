@@ -17,6 +17,15 @@ vec3 aces(vec3 x) {
 
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec3 dir = normalize(vRay);
+
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged, fading into the
+    // sky's own colour over 12 degrees (dir.z 0.208). All of it is haze below, so nothing else is drawn there.
+    float fog = max(exp(-max(dir.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, dir.z)) * min(uHorizonBlend * 4.0, 1.0));
+    if (fog >= 1.0) {
+        fragColor = vec4(uHazeColor, 1.0);
+        return;
+    }
+
     dir.xy = rot2(iTime * 0.004) * dir.xy;
 
     vec3 from = vec3(1.0, 0.5, 0.5) + vec3(0.010, 0.006, 0.014) * (iTime + uBassTime * 0.5);
@@ -29,13 +38,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         vec3 p = from + s * dir * 0.5;
         p = abs(vec3(TILE) - mod(p, vec3(TILE * 2.0))); // tiling fold
 
+        // Folds p = abs(p) / dot(p, p) - 0.53 and adds up how much its length changes. One inverse root r gives
+        // both: the length is r times the square, the next division is by r twice.
         float pa = 0.0;
         float a = 0.0;
+        float r2 = 1.0 / max(dot(p, p), 1e-5);
         for (int i = 0; i < 15; i++) {
-            p = abs(p) / max(dot(p, p), 1e-5) - 0.53;
-            float len = length(p);
+            p = abs(p) * r2 - 0.53;
+            float l2 = max(dot(p, p), 1e-5);
+            float ir = inversesqrt(l2);
+            float len = l2 * ir;
             a += abs(len - pa);
             pa = len;
+            r2 = ir * ir;
         }
 
         float dm = max(0.0, 0.3 - a * a * 0.001); // dark matter
@@ -52,12 +67,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec3 col = mix(vec3(lum), v, 0.85) * 0.01;
     // Squaring keeps the space between the stars dark; the linear part is a faint nebula.
     col = (col * 0.65 + col * col * 1.5) * vec3(0.72, 0.9, 1.35);
-    col = aces(col * (1.0 + 0.35 * uEnergy + 0.3 * uBeat));
-
-    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
-    // fading into the sky's own colour over 12 degrees (dir.z 0.208).
-    float fog = max(exp(-max(dir.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, dir.z)) * min(uHorizonBlend * 4.0, 1.0));
-    col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
+    col = mix(aces(col * (1.0 + 0.35 * uEnergy + 0.3 * uBeat)), uHazeColor, fog);
 
     fragColor = vec4(col, 1.0);
 }

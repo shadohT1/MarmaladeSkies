@@ -40,6 +40,15 @@ vec3 aces(vec3 x) {
 
 void main() {
     vec3 rd = normalize(vRay);
+
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged, fading into the
+    // sky's own colour over 12 degrees (rd.z 0.208). All of it is haze below, so nothing else is drawn there.
+    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
+    if (fog >= 1.0) {
+        gl_FragColor = vec4(uHazeColor, uAlpha);
+        return;
+    }
+
     float tFlow = uBassTime * 0.45;
 
     vec3 d = rd;
@@ -76,12 +85,7 @@ void main() {
     }
 
     vec3 bg = vec3(0.02, 0.005, 0.012);
-    vec3 col = aces(bg + accum * 1.45);
-
-    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
-    // fading into the sky's own colour over 12 degrees (d.z 0.208).
-    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
-    col = mix(col, uHazeColor, clamp(fog, 0.0, 1.0));
+    vec3 col = mix(aces(bg + accum * 1.45), uHazeColor, fog);
 
     gl_FragColor = vec4(col, uAlpha);
 }

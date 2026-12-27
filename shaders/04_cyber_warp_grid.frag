@@ -31,6 +31,14 @@ float hash21(vec2 p) {
 void main() {
     vec3 rd = normalize(vRay);
 
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged, fading into the
+    // sky's own colour over 12 degrees (rd.z 0.208). All of it is haze below, so nothing else is drawn there.
+    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
+    if (fog >= 1.0) {
+        gl_FragColor = vec4(uHazeColor, uAlpha);
+        return;
+    }
+
     vec3 col = mix(vec3(0.025, 0.008, 0.06), vec3(0.004, 0.008, 0.024), smoothstep(-0.1, 0.7, rd.z));
 
     // Monotonic forward glide driven by uBassTime (surges cleanly on beats, never backs up)
@@ -47,17 +55,18 @@ void main() {
         vec3 cellId = floor(p / 2.4);
         vec3 q = mod(p + 1.2, 2.4) - 1.2;
 
-        float bx = length(q.yz);
-        float by = length(q.xz);
-        float bz = length(q.xy);
-        float dBar = min(bx, min(by, bz)) - 0.025;
-        float dNode = length(q) - (0.095 + uBeat * 0.05);
+        // Distance to the nearest bar, which runs along one of the axes, and to the node where the bars meet
+        vec3 s = q * q;
+        float dBar = sqrt(min(s.x + min(s.y, s.z), s.y + s.z)) - 0.025;
+        float dNode = sqrt(s.x + s.y + s.z) - (0.095 + uBeat * 0.05);
         float d = max(min(dBar, dNode), 0.032);
 
         float bin = fract(abs(cellId.x * 0.13 + cellId.z * 0.19)) * 0.75;
         float spec = texture2D(iChannel0, vec2(bin, 0.25)).r;
 
-        float packet = pow(0.5 + 0.5 * sin(p.y * 1.4 - uTrebleTime * 3.8 + hash21(cellId.xz) * 20.0), 6.0);
+        float packet = 0.5 + 0.5 * sin(p.y * 1.4 - uTrebleTime * 3.8 + hash21(cellId.xz) * 20.0);
+        packet *= packet * packet;
+        packet *= packet;
 
         float fade = exp(-zDist * 0.115) * smoothstep(0.85, 2.2, zDist);
         float barGlow = (0.006 / (d * d + 0.0055)) * fade;
@@ -85,11 +94,7 @@ void main() {
     float horizonRing = 0.0024 / (abs(rd.z - wave * 0.05) + 0.004);
     col += vec3(0.1, 0.95, 1.0) * horizonRing * (0.22 + hSpec * 0.75 + uBeat * 0.55);
 
-    vec3 finalCol = aces(col + glowAccum);
-    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
-    // fading into the sky's own colour over 12 degrees (d.z 0.208).
-    float fog = max(exp(-max(rd.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, rd.z)) * min(uHorizonBlend * 4.0, 1.0));
-    finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
+    vec3 finalCol = mix(aces(col + glowAccum), uHazeColor, fog);
 
     gl_FragColor = vec4(finalCol, uAlpha);
 }
