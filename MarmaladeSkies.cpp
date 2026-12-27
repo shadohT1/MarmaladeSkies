@@ -730,7 +730,8 @@ struct SkyView {
 	ViewBasis shown, next;
 	bool drawing;                    // a redraw is in progress
 	bool urgent;                     // the camera is waiting for it
-	int strip;                       // strips of it already drawn; below 0, layers of the shape map still to draw
+	int layers;                      // of the sky's shape map, 0 without one: a redraw starts with them
+	int strip;                       // strips of it already drawn; below 0, those of the shape map still to draw
 	float owed;                      // strips its pace has asked for and not been given
 	float fwd[3], right[3], up[3];   // its camera, time and audio
 	double elapsed;
@@ -1677,10 +1678,10 @@ static void bindShaderUniforms(const ShaderProgram& sh, int frame, float dt, flo
 	if (sh.locShapes >= 0) glfn.glUniform1i(sh.locShapes, SHAPES_UNIT);
 }
 
-// Puts a sky's shape map on SHAPES_UNIT, first drawing its layers from `layer` up to `end` for the current gElapsed, and
-// leaves unit 0 active. Drawing changes the framebuffer, viewport, program and blending: set those up for the sky itself
-// afterwards.
-static void useShapes(const ShaderEntry& sh, int pair, int layer, int end) {
+// Puts a sky's shape map on SHAPES_UNIT, first drawing its layers from `layer` up to `end` (parts of one will do) for the
+// current gElapsed, and leaves unit 0 active. Drawing changes the framebuffer, viewport, program and blending: set those
+// up for the sky itself afterwards.
+static void useShapes(const ShaderEntry& sh, int pair, float layer, float end) {
 	if (!sh.shapes.program) return;
 	glfn.glActiveTexture(GL_TEXTURE0 + SHAPES_UNIT);
 	glBindTexture(GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair);
@@ -1710,7 +1711,7 @@ static void useShapes(const ShaderEntry& sh, int pair, int layer, int end) {
 	glfn.glUseProgram(sh.shapes.program);
 	bindShaderUniforms(sh.shapes, 0, 0.0f, 1.0f, 1.0f, 1.0f, none, none, none, none);
 	const float row = 2.0f / (float)sh.shapeLayers;
-	drawQuad(-1.0f, row * (float)layer - 1.0f, 1.0f, row * (float)end - 1.0f);
+	drawQuad(-1.0f, row * layer - 1.0f, 1.0f, row * end - 1.0f);
 }
 
 // Fills the noise texture once per context. The GPU draws it, so every value rounds exactly like the hash in the
@@ -1871,15 +1872,22 @@ static void futureReach(const SkyView& v, const ViewBasis& b, float ahead, float
 	viewReach(b, cam[0], cam[1], cam[2], reach);
 }
 
+// The shape map does not shrink with the picture: a layer always costs about as much as a full-size strip, so it is drawn
+// in as many parts as make each cost no more than one of the picture's strips.
+static int layerParts(float fine) { return (int)ceilf(1.0f / fine); }
+
+// All the strips of a redraw: the parts of the shape map's layers, then the picture's.
+static int allStrips(const SkyView& v, float fine) { return v.layers * layerParts(fine) + VIEW_STRIPS; }
+
 // How many frames a redraw takes: its whole interval, or if urgent an 80th of a second and 8 frames at most. And the most
 // strips one of them may draw: no more GPU time than half of what the rest of the frame takes. A slow sky lengthens the
 // frame, and catching up would only lengthen the next one too.
-static int redrawFrames(const SkyView& v, float dt, float rate, bool urgent, float stripSec, int& most) {
+static int redrawFrames(const SkyView& v, float dt, float rate, bool urgent, float fine, int& most) {
 	int frames = (int)(std::min)(1e6f, (std::max)(1.0f, 1.0f / (dt * (urgent ? 80.0f : rate)) + 0.01f));
 	if (urgent) frames = (std::min)(frames, 8);
-	most = VIEW_STRIPS;
-	if (stripSec > 0.0f) most = (std::max)(1, (int)(std::min)((float)VIEW_STRIPS, 0.5f * (dt - v.lastSec) / stripSec));
-	return (std::max)(frames, (VIEW_STRIPS + most - 1) / most);
+	const int all = most = allStrips(v, fine);
+	if (v.stripSec > 0.0f) most = (std::max)(1, (int)(std::min)((float)all, 0.5f * (dt - v.lastSec) / (v.stripSec * fine)));
+	return (std::max)(frames, (all + most - 1) / most);
 }
 
 // Strips to draw this frame. A redraw is spread evenly over its interval, but a strip or two are too little work to fill
@@ -1887,10 +1895,8 @@ static int redrawFrames(const SkyView& v, float dt, float rate, bool urgent, flo
 static int stripsNow(SkyView& v, float dt, float rate) {
 	const float stripSec = v.stripSec * v.fine;
 	int most;
-	const int frames = redrawFrames(v, dt, rate, v.urgent, stripSec, most);
-	v.owed += (float)VIEW_STRIPS / (float)frames;
-	// The shape map does not shrink with the picture: a layer always costs about as much as a full-size strip.
-	if (v.strip < 0 && v.fine < 1.0f) return (std::min)(-v.strip, (std::max)(1, (int)((float)most * v.fine)));
+	const int frames = redrawFrames(v, dt, rate, v.urgent, v.fine, most);
+	v.owed += (float)allStrips(v, v.fine) / (float)frames;
 	const int left = VIEW_STRIPS - v.strip;
 	int batch = VIEW_STRIPS / 8;
 	if (stripSec > 0.0f) batch = (std::min)(batch, (int)ceilf(0.00025f / stripSec));
@@ -1903,8 +1909,8 @@ static int stripsNow(SkyView& v, float dt, float rate) {
 
 // What the next `strips` cost, in full-size strips.
 static float stripWork(const SkyView& v, int strips) {
-	const int layers = (std::min)((std::max)(0, -v.strip), strips);
-	return (float)layers + (float)(strips - layers) * v.fine;
+	const int parts = (std::min)((std::max)(0, -v.strip), strips);
+	return (float)parts / (float)layerParts(v.fine) + (float)(strips - parts) * v.fine;
 }
 
 // Returns false if the cache is unavailable and the caller must draw directly.
@@ -1935,6 +1941,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		for (int b = 0; b < 3; ++b) memcpy(v.seen[b], cam[b], sizeof(v.seen[b]));
 	}
 	trackCamera(v, cam, frameDt);
+	v.layers = sh.shapes.program ? sh.shapeLayers : 0;
 
 	// Slow clouds (the "rate" tag) barely move between redraws, and turning only moves the picture, so redraw as often
 	// as the clouds need at this Speed. Redraw early, and quickly, when the camera is about to leave the picture, zooms,
@@ -1945,13 +1952,14 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 	const float rate = (std::min)((float)gSkyRate, sh.viewRate > 0 ? (std::max)(least, sh.viewRate * gSpeed) : 1e6f);
 	auto showSec = [&](bool urgent, float fine) { // from the start of a redraw until it is on screen
 		int most;
-		const int frames = redrawFrames(v, frameDt, rate, urgent, v.stripSec * fine, most);
-		return (float)(frames - 1) * (frameDt - v.lastSec + (float)VIEW_STRIPS / (float)frames * v.stripSec * fine);
+		const int frames = redrawFrames(v, frameDt, rate, urgent, fine, most);
+		return (float)(frames - 1) * (frameDt - v.lastSec + (float)allStrips(v, fine) / (float)frames * v.stripSec * fine);
 	};
-	// A graphics card too slow to finish within 30 ms draws fewer pixels while the view turns, down to a quarter.
+	// A graphics card too slow to finish within 30 ms draws fewer pixels while the view turns, down to a quarter. A redraw
+	// takes whole frames, so the first guess can be one too many.
 	float shows = showSec(true, 1.0f), fine = 1.0f;
-	if (v.heldFor < 0.03f && shows > 0.03f) {
-		fine = (std::max)(0.25f, 0.03f / shows);
+	for (int guess = 0; guess < 4 && v.heldFor < 0.03f && shows > 0.03f && fine > 0.25f; ++guess) {
+		fine = (std::max)(0.25f, fine * 0.03f / shows);
 		shows = showSec(true, fine);
 	}
 	bool early = false, urgent = false;
@@ -2019,8 +2027,8 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, v.snap.tex);
 		}
 		v.drawing = true;
-		v.strip = sh.shapes.program ? -sh.shapeLayers : 0;
-		v.owed = (float)-v.strip;
+		v.strip = VIEW_STRIPS - allStrips(v, fine);
+		v.owed = 0.0f;
 	}
 	int strips = 0;
 	if (v.drawing) {
@@ -2048,7 +2056,8 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		std::swap(gElapsed, v.elapsed); // bindShaderUniforms reads the globals
 		std::swap(gSnap, v.snap);
 		const int begin = (std::max)(0, v.strip), end = v.strip + strips;
-		useShapes(sh, pair, sh.shapeLayers + v.strip, sh.shapeLayers + (std::min)(0, end));
+		const float layers = (float)v.layers, parts = (float)layerParts(v.fine);
+		useShapes(sh, pair, layers + (float)v.strip / parts, layers + (float)(std::min)(0, end) / parts);
 		if (end > 0) {
 			const int w = v.next.width, h = v.next.height;
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, v.fbo[1 - v.front]);
@@ -2169,7 +2178,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 	} else {
 		hearMusic(sh);
 		if (sh.shapes.program) {
-			useShapes(sh, fboPair, 0, sh.shapeLayers);
+			useShapes(sh, fboPair, 0.0f, (float)sh.shapeLayers);
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
 			glViewport(vp[0], vp[1], vp[2], vp[3]);
 		}
@@ -2258,7 +2267,7 @@ static void measureLiveHaze(int pair, float dt, GLint prevFbo) {
 	}
 	if (ready) {
 		glDisable(GL_BLEND);
-		useShapes(sh, pair, 0, 0);
+		useShapes(sh, pair, 0.0f, 0.0f);
 		glBindTexture(GL_TEXTURE_2D, gAudioTex);
 		glfn.glUseProgram(sh.program);
 		// Without its fog, and with the fixed tag as uHazeColor, the sky cannot see the colour measured from it.
