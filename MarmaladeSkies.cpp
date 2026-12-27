@@ -2386,7 +2386,7 @@ static void syncPlanetLighting(void* skyRenderObj, bool wantActive) {
 		if (!lightSet) return;
 		const int count = *(const int*)(lightSet + 0x54);
 		const DWORD* list = *(const DWORD* const*)(lightSet + 0x64);
-		if (!list || count <= 0 || count > 64) return;
+		if (count > 64 || (count > 0 && !list)) return;
 		int primaryIdx = -1;
 		float bestLum = -1.0f;
 		char* planets[4] = {};
@@ -2416,6 +2416,15 @@ static void syncPlanetLighting(void* skyRenderObj, bool wantActive) {
 			if (lum > bestLum) { bestLum = lum; primaryIdx = planetCount; }
 			++planetCount;
 		}
+		// The next map's Sky can be where the last one's was, with its suns elsewhere: forget those that are gone.
+		int kept = 0;
+		for (int k = 0; k < gSavedPlanetCount; ++k) {
+			for (int i = 0; i < planetCount; ++i) {
+				if (gSavedPlanets[k].planet == planets[i]) { gSavedPlanets[kept++] = gSavedPlanets[k]; break; }
+			}
+		}
+		if (kept < gSavedPlanetCount) gHasMapLight = false;
+		gSavedPlanetCount = kept;
 		if (primaryIdx >= 0 && !gHasMapLight) {
 			const float* d = (const float*)(planets[primaryIdx] + 0x84);
 			const float* a = (const float*)(planets[primaryIdx] + 0x90);

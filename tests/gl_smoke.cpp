@@ -830,6 +830,10 @@ static void checkLiveHaze(char* camera) {
 	gPrevShader = -1;
 }
 
+// The engine's set of lights as syncPlanetLighting reads it, and the manager that hands it out.
+static char gTestLights[0x80];
+static void* __fastcall testManager(void*, void*, int) { return gTestLights; }
+
 int main(int argc, char** argv) {
 	float parsed = 0;
 	require(!parseFiniteFloat("NaN", parsed) && !parseFiniteFloat("inf", parsed) &&
@@ -1260,6 +1264,38 @@ int main(int argc, char** argv) {
 		require(nDiffLum >= 0.69f * 0.80f - 1e-3f && nDiffLum <= 0.69f + 1e-3f &&
 			nAmbLum >= 0.20f * 0.80f - 1e-3f && nAmbLum <= 0.20f + 1e-3f,
 			"night sky Planet lighting stays within 80%-100% of map luminance");
+
+		// Six maps in a row, each with its Sky where the last one's was and its sun elsewhere, then one without a sun.
+		static char mapSky[0x200], suns[6][0x200];
+		static void* managerTable[0x70 / 4], * sunTable[0x28 / 4];
+		void** manager = managerTable;
+		void*** const managerAt = &manager;
+		managerTable[0x6c / 4] = (void*)testManager;
+		sunTable[0x24 / 4] = PLANET_PROCESS_QUERY;
+		memcpy(mapSky + 0x4c, &managerAt, sizeof(managerAt));
+		gCurrentShader = lush;
+		stepLightStrength(0.50f, true, mapSky + 0xa0);
+		int right = 0;
+		for (int map = 0; map < 6; ++map) {
+			char* const sun = suns[map];
+			const float mapDiff[3] = { 0.74f - 0.1f * map, 0.30f, 0.20f + 0.1f * map };
+			*(void***)sun = sunTable;
+			*(int*)(sun + 0x164) = 6;
+			memcpy(sun + 0x84, mapDiff, sizeof(mapDiff));
+			memcpy(sun + 0x168, mapDiff, sizeof(mapDiff));
+			memcpy(sun + 0x90, dayAmb, sizeof(dayAmb));
+			const DWORD entry = (DWORD)(uintptr_t)sun ^ 0xdeadbeefu, * const list = &entry;
+			*(int*)(gTestLights + 0x54) = 1;
+			memcpy(gTestLights + 0x64, &list, sizeof(list));
+			syncPlanetLighting(mapSky + 0xa0, true);
+			MarmaladeSkies_GetLighting(&li);
+			right += li.hasMapLight && colorEq(li.mapSunColor, mapDiff) && !colorEq((const float*)(sun + 0x168), mapDiff);
+		}
+		*(int*)(gTestLights + 0x54) = 0;
+		syncPlanetLighting(mapSky + 0xa0, true);
+		MarmaladeSkies_GetLighting(&li);
+		printf("  same-addr Sky, new sun: %d of 6 maps give their own sun colour; without a sun: %s\n", right, li.hasMapLight ? "the last map's" : "none");
+		require(right == 6 && !li.hasMapLight, "a Sky at the last map's address does not keep that map's sun");
 
 		gLightSkyObj = NULL; gSavedPlanetCount = 0; gHasMapLight = false;
 		gLightStrengthApplied = 0.0f; gLastLightValid = false; gLastLightRawWeight = 0.0f;
