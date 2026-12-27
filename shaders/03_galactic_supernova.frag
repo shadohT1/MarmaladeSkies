@@ -75,6 +75,15 @@ vec3 starLayer(vec3 d, float scale, float density, float t, float sparkle) {
 void main() {
     vec3 d = normalize(vRay);
 
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged, fading into the
+    // sky's own colour over 12 degrees (d.z 0.208). All of it is haze below, so nothing else is drawn there.
+    float low = 1.0 - smoothstep(0.0, 0.208, d.z);
+    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, low * min(uHorizonBlend * 4.0, 1.0));
+    if (fog >= 1.0) {
+        gl_FragColor = vec4(uHazeColor, uAlpha);
+        return;
+    }
+
     vec3 g = d;
     g.yz = rot2(0.56) * g.yz;
     g.xy = rot2(iTime * 0.02) * g.xy;
@@ -140,14 +149,9 @@ void main() {
     }
 
     // Soft glow in the nebula's violet over the last 12 degrees above the horizon, black otherwise.
-    float low = 1.0 - smoothstep(0.0, 0.208, d.z);
     col += vec3(0.10, 0.06, 0.16) * low;
 
-    vec3 finalCol = aces(col);
-    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
-    // fading into the sky's own colour over 12 degrees (d.z 0.208).
-    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, low * min(uHorizonBlend * 4.0, 1.0));
-    finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
+    vec3 finalCol = mix(aces(col), uHazeColor, fog);
 
     gl_FragColor = vec4(finalCol, uAlpha);
 }

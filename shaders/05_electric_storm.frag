@@ -17,12 +17,15 @@ varying vec3 vRay;
 vec4 permute(vec4 x) {
     return mod((x * 34.0 + 1.0) * x, 289.0);
 }
+vec2 permute(vec2 x) {
+    return mod((x * 34.0 + 1.0) * x, 289.0);
+}
 
 float vnoise3(vec3 p) {
     vec3 i = mod(floor(p), 289.0);
     vec3 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    vec4 h = permute(permute(i.x + vec4(0.0, 1.0, 0.0, 1.0)) + i.y + vec4(0.0, 0.0, 1.0, 1.0));
+    vec4 h = permute(permute(i.x + vec2(0.0, 1.0)).xyxy + i.y + vec4(0.0, 0.0, 1.0, 1.0));
     vec4 lo = fract(permute(h + i.z) / 41.0);
     vec4 hi = fract(permute(h + i.z + 1.0) / 41.0);
     vec4 z = mix(lo, hi, f.z);
@@ -52,6 +55,15 @@ vec3 aces(vec3 x) {
 
 void main() {
     vec3 d = normalize(vRay);
+
+    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged, fading into the
+    // sky's own colour over 12 degrees (d.z 0.208). All of it is haze below, so nothing else is drawn there.
+    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
+    if (fog >= 1.0) {
+        gl_FragColor = vec4(uHazeColor, uAlpha);
+        return;
+    }
+
     float t = iTime;
 
     vec3 col = mix(vec3(0.025, 0.03, 0.065), vec3(0.01, 0.014, 0.035), clamp(d.z * 0.8 + 0.2, 0.0, 1.0));
@@ -98,11 +110,12 @@ void main() {
             vec3 refUp = (abs(axis.z) < 0.9) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
             vec3 side = normalize(cross(axis, refUp));
 
-            float jitter = (fbm3(d * (4.5 + fi * 1.8) + seed) - 0.5) * 0.55;
             float along = dot(d, axis);
-            float perp = abs(dot(d, side) + jitter);
-
             float arcMask = smoothstep(-0.1, 0.55, along) * smoothstep(-0.05, 0.25, d.z);
+            if (arcMask <= 0.0) continue; // the half of the sky behind the bolt
+
+            float jitter = (fbm3(d * (4.5 + fi * 1.8) + seed) - 0.5) * 0.55;
+            float perp = abs(dot(d, side) + jitter);
             float core = (0.0014 / (perp * perp + 0.00018)) * arcMask;
             float halo = exp(-perp * 14.0) * arcMask;
 
@@ -121,11 +134,7 @@ void main() {
     float mist = exp(-abs(d.z - 0.02 - wave * 0.04) * 18.0);
     col += vec3(0.18, 0.48, 0.95) * mist * (0.22 + uEnergy * 0.65);
 
-    vec3 finalCol = aces(col);
-    // Horizon fog: exactly the haze colour at the horizon, where the far ground stands fully fogged,
-    // fading into the sky's own colour over 12 degrees (d.z 0.208).
-    float fog = max(exp(-max(d.z, 0.0) * 6.5) * uHorizonBlend, (1.0 - smoothstep(0.0, 0.208, d.z)) * min(uHorizonBlend * 4.0, 1.0));
-    finalCol = mix(finalCol, uHazeColor, clamp(fog, 0.0, 1.0));
+    vec3 finalCol = mix(aces(col), uHazeColor, fog);
 
     gl_FragColor = vec4(finalCol, uAlpha);
 }

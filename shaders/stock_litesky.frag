@@ -2,6 +2,7 @@
 // stock_litesky.frag
 // MarmaladeSkies haze 192 214 212  (the clear horizon's colour: the world's fog fades into it, not the map's)
 // MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 3  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light 0.501 0.622 0.602  184 179 170  54 67 71  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' litesky (lushWorld, 29 maps): a pale teal day with a broken stratocumulus deck,
@@ -40,6 +41,31 @@ float noise3(vec3 x, float per) {
     return mix(mix(mix(a, b, f.x), mix(c, d, f.x), f.y), mix(mix(e, g, f.x), mix(h, k, f.x), f.y), f.z);
 }
 
+// The deck's shape is three broad octaves of noise. Each is a smooth blend between horizontal planes of its lattice, and the
+// deck spans only three planes of each: heights 0 to 2, 4 to 6 and 4 to 6. What lies on a plane does not depend on the
+// height, so the plugin draws them once per redraw into a map that shapeMap() reads: one plane of each octave per layer.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    vec2 q = p * 0.27 + vec2(mod(iTime * 0.004, PER), 0.0); // the same both ways: a stretch shows as streaks at 120 deg FOV
+    // Octave scales are exact powers of two so every octave tiles with the wind's wrap.
+    return vec4(0.55 * noise3(vec3(q, layer), PER), 0.30 * noise3(vec3(q * 2.0 + vec2(5.1, 1.7), layer + 4.0), PER * 2.0),
+                0.15 * noise3(vec3(q * 4.0 + vec2(2.3, 7.9), layer + 4.0), PER * 4.0), 0.5) * 8.0 - 4.0;
+}
+
+// The three broad octaves at p, 0 to 1.
+float broad(vec3 p) {
+    // Heights above each middle plane. (The third octave's lowest plane lies a hair above the deck's base: hold it there.)
+    vec3 z = max(vec3(0.4, 0.8, 1.6) * p.z - vec3(1.0, 1.7, 3.9), -1.0);
+    vec3 f = fract(z);
+    f = f * f * (3.0 - 2.0 * f);
+    vec3 above = step(0.0, z);
+    vec3 low = (1.0 - f) * (1.0 - above), high = f * above;
+    return (dot(shapeMap(p.xy, 0.0).xyz, low) + dot(shapeMap(p.xy, 1.0).xyz, 1.0 - low - high)
+            + dot(shapeMap(p.xy, 2.0).xyz, high)) * 0.125 + 1.5;
+}
+
 // Cloud density at p (km). Cheap shape first; the billow detail only where there is cloud.
 // detail < 0: shape only (light samples). 0: billows. Up to 1: plus finer octaves, for clouds near the camera.
 // A noise octave of cell size c (km), faded to its mean where one pixel covers more than about a cell (fp, km). Near
@@ -52,16 +78,12 @@ float lod(float n, float c, float fp) {
 float density(vec3 p, vec3 wind, float detail, float fp) {
     float h = (p.z - BASE_KM) / THICK_KM;
     if (h < 0.0 || h > 1.0) return 0.0;
-    vec3 q = p * vec3(0.27, 0.27, 0.4) + wind; // the same both ways: a stretch shows as streaks at 120 deg FOV
-    // Octave scales are exact powers of two so every octave tiles with the wind's wrap.
-    float base = 0.55 * noise3(q, PER) + 0.30 * noise3(q * 2.0 + vec3(5.1, 1.7, 3.3), PER * 2.0)
-               + 0.15 * noise3(q * 4.0 + vec3(2.3, 7.9, 1.1), PER * 4.0);
     // Flat bases, rounded tops: higher in the deck needs denser cloud.
-    float d = base - (1.0 - COVER) - h * 0.28 - (1.0 - smoothstep(0.0, 0.12, h)) * 0.25;
+    float d = broad(p) - (1.0 - COVER) - h * 0.28 - (1.0 - smoothstep(0.0, 0.12, h)) * 0.25;
     // The billows below can add up to about 0.17, so they are skipped only where they cannot reach 0: skipping
     // them from d <= 0 made density jump from 0 to full there, and drifting edges popped in game.
     if (d <= -0.17 || detail < 0.0) return clamp(d * 6.0, 0.0, 1.0);
-    vec3 r = q * 16.0 + wind * 16.0; // billows move twice as fast as the deck: they churn
+    vec3 r = (p * vec3(0.27, 0.27, 0.4) + wind) * 16.0 + wind * 16.0; // billows move twice as fast as the deck: they churn
     const float CELL = 1.0 / (0.27 * 16.0); // one billow cell, km (~230 m)
     float billow = 0.6 * lod(noise3(r, PER * 16.0), CELL, fp)
                  + 0.4 * lod(noise3(r * 2.0 + vec3(3.7, 9.2, 4.4), PER * 32.0), CELL * 0.5, fp);

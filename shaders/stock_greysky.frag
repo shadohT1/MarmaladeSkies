@@ -1,7 +1,8 @@
 #version 120
 // stock_greysky.frag
 // MarmaladeSkies haze 171 187 206  (the clear horizon's colour: the world's fog fades into it, not the map's)
-// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies rate 25  (slow clouds: 25 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 2  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light -0.750 0.433 0.500  158 152 142  56 64 79  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' greysky (A Dish Best Served Cold): a cold grey-blue day. Slate blue
@@ -91,7 +92,8 @@ float billows(vec3 q, float lod, int count, float cell0) {
     return v;
 }
 
-// Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
+// Puffs: one rounded bump per cell, its centre jittered. Its height is sqrt(max(puffs, 0)): 1 at a puff's
+// centre, 0 at its rim and between puffs.
 // The lattice repeats every `cells` along the wind, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
     // A puff's radius is 0.6 and its centre within 0.375 of its cell's, so only these 4 cells can reach c.
@@ -102,11 +104,46 @@ float puffs(vec2 c, float cells) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
-            best = min(best, length(n + 0.5 + j * 0.75 - c));
+            vec2 q = n + 0.5 + j * 0.75 - c;
+            best = min(best, dot(q, q));
         }
     }
-    float r = best / 0.6;
-    return sqrt(max(1.0 - r * r, 0.0));
+    return 1.0 - best / 0.36;
+}
+
+// The most the lumps can add anywhere in the column over q (in cells of the broadest lumps, from z0 to z1): between two
+// planes of a layer's lattice its noise only rises or falls, so its extremes lie on the planes or at the deck's faces.
+// That is for the two broadest; the rest add at most 0.1764.
+float mostLumps(vec2 q, float z0, float z1) {
+    float a = 0.0, b = 0.5;
+    for (float z = floor(z0); z < z1 + 1.0; z++) a = max(a, abs(noise128(vec3(q, clamp(z, z0, z1))) * 2.0 - 1.0));
+    q = vec2(2.0 * q.x - q.y, q.x + 2.0 * q.y) + vec2(17.0, 31.0);
+    z0 = z0 * 2.23607 + 5.3;
+    z1 = z1 * 2.23607 + 5.3;
+    for (float z = floor(z0); z < z1 + 1.0; z++) b = max(b, abs(noise128(vec3(q, clamp(z, z0, z1))) * 2.0 - 1.0));
+    return (a - 0.5) * 0.5 + (b - 0.5) * 0.3 + 0.1764;
+}
+
+// A cloud layer's big shapes at p, km from the camera: heaps, lumps, cover and the most the fine detail adds. They are the
+// same at every height, so the plugin draws them once per redraw into a map that shapeMap() reads.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    bool low = layer < 0.5;
+    float fs = low ? 0.666667 : 0.5;   // pattern km per km
+    float u = dot(p * fs, ALONG) + mod(iTime * (low ? 0.008 : 0.012), WRAP_KM);  // pattern km along the wind
+    float v = dot(p * fs, vec2(-ALONG.y, ALONG.x));                              // across it
+    vec2 wp = vec2(noise128(vec3(u * 0.5, v * 0.5, 1.0)), noise128(vec3(u * 0.5, v * 0.5, 2.0))) - 0.5;
+    // Round heaps (2.7 pattern km) carrying lumps (1 km): 96 and 256 per wrap.
+    float big = puffs(vec2(u, v) * 0.375 + wp * 0.5, 96.0);
+    float med = puffs(vec2(u, v) + wp * 0.9, 256.0);
+    // Where the layer is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
+    float cov = noise3(vec3(u * 0.0625, v * 0.0625, low ? 3.0 : 13.0), 16.0) - 0.5
+              + (noise3(vec3(u * 0.25, v * 0.25, low ? 7.0 : 17.0), 64.0) - 0.5) * 0.5;
+    float base = low ? LOW_BASE : HIGH_BASE;
+    return vec4(big, med, cov * 1.4 + (low ? LOW_COVER : HIGH_COVER),
+                mostLumps(vec2(u, v) * 2.0, base * 2.0, (base + (low ? LOW_THICK : HIGH_THICK)) * 2.0));
 }
 
 // Signed cloud field at p (above 0 is cloud), in fractions of the layer's thickness. count 0 leaves out
@@ -118,28 +155,21 @@ float field(vec3 p, float wind, float lod, int count, int layer) {
     lod *= fs;
     float u = dot(p.xy * fs, ALONG) + wind;             // pattern km along the wind
     float v = dot(p.xy * fs, vec2(-ALONG.y, ALONG.x));  // across it
-    vec2 wp = vec2(noise128(vec3(u * 0.5, v * 0.5, 1.0)), noise128(vec3(u * 0.5, v * 0.5, 2.0))) - 0.5;
-    // Round heaps (2.7 pattern km) carrying lumps (1 km), each fading to its average where it is too
-    // small (96 and 256 per wrap).
-    float big = puffs(vec2(u, v) * 0.375 + wp * 0.5, 96.0);
-    float med = puffs(vec2(u, v) + wp * 0.9, 256.0);
-    float pf = mix(PUFF_MEAN, big, smoothstep(1.5, 3.0, 2.67 / lod)) * 0.7
-             + mix(PUFF_MEAN, med, smoothstep(1.5, 3.0, 1.0 / lod)) * 0.5;
-    // Where the layer is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
-    float cov = noise3(vec3(u * 0.0625, v * 0.0625, low ? 3.0 : 13.0), 16.0) - 0.5
-              + (noise3(vec3(u * 0.25, v * 0.25, low ? 7.0 : 17.0), 64.0) - 0.5) * 0.5;
+    vec4 sh = shapeMap(p.xy, float(layer));
+    // Each puff fades to its average where it is too small.
+    vec2 pf = mix(vec2(PUFF_MEAN), sqrt(max(sh.xy, 0.0)), smoothstep(1.5, 3.0, vec2(2.67, 1.0) / lod));
     // Where each layer sits, seen from the camera, as in the stock sky: the low deck crowds the lower
     // sky (full below about 11 degrees, gone by about 30); the high layer is thickest 12 to 35
     // degrees up and thin overhead. Sharper edges stood as a wall.
     float s = p.z / length(p);   // sine of the elevation
     float env = low ? smoothstep(0.5, 0.2, s)
                     : smoothstep(0.12, 0.3, s) * (1.0 - 0.7 * smoothstep(0.5, 0.85, s));
-    float top = pf * 0.7 + cov * 1.4 + (low ? LOW_COVER : HIGH_COVER) + (env - 1.0) * 1.8;
-    // The detail stays within 0.577 of 0. Skip it where it cannot matter: clear of the cloud, where any value
-    // below 0 will do, and where the deck's lid decides.
+    float top = pf.x * 0.49 + pf.y * 0.35 + sh.z + (env - 1.0) * 1.8;
+    // The detail stays within 0.577 of 0, and adds at most sh.w here. Skip it where it cannot matter: clear of
+    // the cloud, where any value below 0 will do, and where the deck's lid decides.
     float lid = (0.97 - h) * 2.0;
     if (count > 0) {
-        if (top + 0.577 < h) return -1.0;
+        if (min(top + sh.w - h, h - 0.25 + sh.w * 0.3) < 0.0) return -1.0;
         if (min(top - 0.577 - h, (h - 0.424) * 2.0) > lid) return lid;
     }
     // Cauliflower lumps on the edges and undersides (2 per pattern km).

@@ -1,7 +1,8 @@
 #version 120
 // stock_mudsky_day.frag
 // MarmaladeSkies haze 214 188 143  (the clear horizon's colour: the world's fog fades into it, not the map's)
-// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies rate 10  (slow clouds: 10 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 1  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light -0.501 0.622 0.602  186 167 126  68 62 45  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' mudsky_day (mudWorld, 6 maps): a hazy khaki-yellow alien sky, paler and warmer
@@ -82,9 +83,9 @@ float layers(vec3 q, float lod, int count, float cell0) {
     return v;
 }
 
-// Puffs: one rounded bump per cell, its centre jittered so the rows stay loose. 1 at a puff's centre,
-// 0 between puffs. Continuous everywhere (nearest of the 3x3 cells around). The lattice repeats every
-// `cells` along the wind: WRAP_KM times the cells per km, so it wraps with the wind.
+// Puffs: one rounded bump per cell, its centre jittered so the rows stay loose. Its height is max(puffs, 0): 1 at a
+// puff's centre, 0 at its rim and between puffs. Continuous everywhere (nearest of the 3x3 cells around). The lattice
+// repeats every `cells` along the wind: WRAP_KM times the cells per km, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
     // A puff's radius is 0.6 and its centre within 0.375 of its cell's, so only these 4 cells can reach c.
     vec2 i = floor(c - 0.5);
@@ -94,35 +95,63 @@ float puffs(vec2 c, float cells) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
-            best = min(best, length(n + 0.5 + j * 0.75 - c));
+            vec2 q = n + 0.5 + j * 0.75 - c;
+            best = min(best, dot(q, q));
         }
     }
-    float r = best / 0.6;
-    return max(1.0 - r * r, 0.0);
+    return 1.0 - best / 0.36;
+}
+
+// The most the fine lumps can add anywhere in the column over q (in cells of the broadest lumps, from z0 to z1): between
+// two planes of a layer's lattice its noise only rises or falls, so its extremes lie on the planes or at the deck's faces.
+// That is for the two broadest; the rest add at most 0.1764.
+float mostLumps(vec2 q, float z0, float z1) {
+    float a = 0.0, b = 0.5;
+    for (float z = floor(z0); z < z1 + 1.0; z++) a = max(a, noise128(vec3(q, clamp(z, z0, z1))));
+    q = vec2(2.0 * q.x - q.y, q.x + 2.0 * q.y) + vec2(17.0, 31.0);
+    z0 = z0 * 2.23607 + 5.3;
+    z1 = z1 * 2.23607 + 5.3;
+    for (float z = floor(z0); z < z1 + 1.0; z++) b = max(b, noise128(vec3(q, clamp(z, z0, z1))));
+    return (a - 0.5) * 0.5 + (b - 0.5) * 0.3 + 0.1764;
+}
+
+// The deck's big shapes at p, km from the camera: small and large puffs, cover and the most the fine lumps add. They are
+// the same at every height, so the plugin draws them once per redraw into a map that shapeMap() reads.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    float u = dot(p, ALONG) + mod(iTime * 0.008, WRAP_KM);  // km along the wind
+    float v = dot(p, vec2(-ALONG.y, ALONG.x));              // km across it
+    // A warp so the cells are not a regular mesh: puffs bend, stretch and merge. (1.25 per km: 320 cells
+    // per wrap, five periods of 64.)
+    vec2 wp = vec2(noise3(vec3(u * 1.25, v * 1.25, 1.0), 64.0), noise3(vec3(u * 1.25, v * 1.25, 2.0), 64.0)) - 0.5;
+    // Two sizes of puff: small ones (0.4 km, in loose rows across the wind) on larger heaps (1.3 km).
+    float small = puffs(vec2(u * 2.5, v * 1.8) + wp * 0.9, 640.0);
+    float big = puffs(vec2(u * 0.75, v * 0.6) + wp * 0.4, 192.0);
+    // Where the deck is thick, thin or absent: broad patches (16 km) and smaller ones (4 km).
+    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
+              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
+    return vec4(small, big, cov * 1.6 - 0.3, mostLumps(vec2(u, v) * 4.0, BASE_KM * 4.0, (BASE_KM + THICK_KM) * 4.0));
 }
 
 // Signed cloud field at p (above 0 is cloud), in fractions of the deck's thickness. count 0 leaves out
 // the fine detail (it adds at most about 0.5).
 float field(vec3 p, float wind, float lod, int count) {
     float h = (p.z - BASE_KM) / THICK_KM;
-    float u = dot(p.xy, ALONG) + wind;             // km along the wind
-    float v = dot(p.xy, vec2(-ALONG.y, ALONG.x));  // km across it
-    // A warp so the cells are not a regular mesh: puffs bend, stretch and merge. (1.25 per km: 320 cells
-    // per wrap, five periods of 64.)
-    vec2 wp = vec2(noise3(vec3(u * 1.25, v * 1.25, 1.0), 64.0), noise3(vec3(u * 1.25, v * 1.25, 2.0), 64.0)) - 0.5;
-    // Two sizes of puff: small ones (0.4 km, in loose rows across the wind) on larger heaps (1.3 km). Each
-    // fades to its average where it is too small for the pixel: far off they merge into a sheet.
-    float small = puffs(vec2(u * 2.5, v * 1.8) + wp * 0.9, 640.0);
-    float big = puffs(vec2(u * 0.75, v * 0.6) + wp * 0.4, 192.0);
-    float pf = mix(PUFF_MEAN, small, smoothstep(1.5, 3.0, 0.4 / lod)) * 0.6
-             + mix(PUFF_MEAN, big, smoothstep(1.5, 3.0, 1.33 / lod)) * 0.6;
-    // Where the deck is thick, thin or absent: broad patches (16 km) and smaller ones (4 km).
-    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
-              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
-    // Fine lumps that make the puffs' edges ragged (4 per km: 1024 per wrap, eight periods).
-    float detail = layers(vec3(u * 4.0, v * 4.0, p.z * 4.0), lod, count, 0.25);
+    vec4 sh = shapeMap(p.xy, 0.0);
+    // Each puff fades to its average where it is too small for the pixel: far off they merge into a sheet.
+    vec2 pf = mix(vec2(PUFF_MEAN), max(sh.xy, 0.0), smoothstep(1.5, 3.0, vec2(0.4, 1.33) / lod));
     // How high this column's cloud reaches: a dome over each puff, so tops are rounded and bases flat.
-    float top = pf * 0.9 + cov * 1.6 + detail * 0.9 - 0.3;
+    float top = (pf.x + pf.y) * 0.54 + sh.z;
+    if (count > 0) {
+        // Fine lumps that make the puffs' edges ragged (4 per km: 1024 per wrap, eight periods). They add at most
+        // sh.w here: skip them clear of the cloud, where any value below 0 will do.
+        if (top + sh.w * 0.9 < h) return -1.0;
+        float u = dot(p.xy, ALONG) + wind;             // km along the wind
+        float v = dot(p.xy, vec2(-ALONG.y, ALONG.x));  // km across it
+        top += layers(vec3(u * 4.0, v * 4.0, p.z * 4.0), lod, count, 0.25) * 0.9;
+    }
     return min(min(top - h, (h - 0.08) * 2.0), (0.97 - h) * 2.0);
 }
 

@@ -145,6 +145,7 @@ static bool loadToyFolder(const std::string& path, const std::string& name, bool
 		}
 		pass.isShadertoy = true;
 		populateUniforms(pass);
+		if (pass.music || memchr(pass.inputs, 'M', sizeof(pass.inputs))) entry.music = true;
 		pass.locFrameRate = glfn.glGetUniformLocation(pass.program, "iFrameRate");
 		for (int i = 0; i < 4; ++i) {
 			char uniform[] = "iChannel0";
