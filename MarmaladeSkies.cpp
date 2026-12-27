@@ -3781,8 +3781,11 @@ static const char* __cdecl cmdInfo(void*, int, int, const char**) {
 		gFboReady ? (gFboHdr ? "4x1024 RGBA16F HDR" : "4x1024 RGBA8") : "off",
 		gFadeSec, gHorizonBlend);
 	print("  State: %s", stats);
-	snprintf(stats, sizeof(stats), "skyRate=%dHz skyQuality=%d percent hidePlanets=%s",
-		gSkyRate, gSkyQuality, gHidePlanets ? "on" : "off");
+	char redraw[32] = "not measured"; // GPU time of one whole redraw of a 3D sky on this graphics card
+	if (gCurrentShader >= 0 && gCurrentShader < (int)gShaders.size() && gShaders[gCurrentShader].useViewCache && gSkyView[gActivePair].stripSec > 0.0f)
+		snprintf(redraw, sizeof(redraw), "%.1fms", 1000.0f * gSkyView[gActivePair].stripSec * (float)(VIEW_STRIPS + gShaders[gCurrentShader].shapeLayers));
+	snprintf(stats, sizeof(stats), "skyRate=%dHz skyQuality=%d percent redraw=%s hidePlanets=%s",
+		gSkyRate, gSkyQuality, redraw, gHidePlanets ? "on" : "off");
 	print("  Perf: %s", stats);
 	snprintf(stats, sizeof(stats), "%s, follow %s%s", gMapSkyName.empty() ? "unknown" : gMapSkyName.c_str(),
 		gFollowMap ? "on" : "off", gMapStock ? " (showing the map's own)" : "");

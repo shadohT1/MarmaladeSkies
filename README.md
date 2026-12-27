@@ -31,7 +31,7 @@ With the zip's `config\libs\` folder copied to your Tribes `config\libs\`, the p
 
 **Sky lighting** (Screen tab) is how strongly the sky colors the light on players, vehicles, weapons, items and turrets. The HD versions of the stock skies have their own light; with the other skies the map's stays. It is never brighter than the map's own light, and at most 20% darker. With TangerineTrees 0.7.0 or later the terrain follows the sky's light too. `0` turns it off.
 
-If the game slows down, lower **Resolution** in the picker.
+If the game slows down, lower **Resolution** in the picker. On a slow graphics card a 3D sky is a little blurry while you turn, and sharp again when you stop: that keeps the game fast.
 
 ## Console commands
 
