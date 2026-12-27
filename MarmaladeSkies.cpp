@@ -741,6 +741,7 @@ struct SkyView {
 	// The live camera (forward, right, up): last frame's, how fast it changes a second, and how long it has held still.
 	float seen[3][3], turn[3][3];
 	float drawn[3][3];               // the live camera when the last redraw started
+	bool exact;                      // it was holding still then: that picture has the screen's resolution, for just this view
 	float heldFor;
 	GLuint timer;                    // GPU timer query, and the full-size strips it is timing (0: none)
 	float timed;
@@ -1851,7 +1852,7 @@ static void trackCamera(SkyView& v, const float* const cam[3], float dt) {
 	if (moved)
 		for (int b = 0; b < 3; ++b) memcpy(v.seen[b], cam[b], sizeof(v.seen[b]));
 	v.heldFor = moved ? 0.0f : v.heldFor + dt;
-	if (cut || v.heldFor > 0.05f) memset(v.turn, 0, sizeof(v.turn));
+	if (cut || v.heldFor > 0.03f) memset(v.turn, 0, sizeof(v.turn));
 }
 
 // The camera after `ahead` more seconds of turning as it does now.
@@ -1959,7 +1960,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		futureReach(v, v.shown, shows + 2.0f * frameDt, reach);
 		const float zoom = sqrtf(dot3(camRight, camRight) / dot3(v.drawn[1], v.drawn[1]));
 		early = reach[0] > 1.0f || reach[1] > 1.0f || fabsf(zoom - 1.0f) > 0.01f ||
-			(v.heldFor > 0.03f && memcmp(v.drawn, v.seen, sizeof(v.drawn)) != 0);
+			(v.heldFor > 0.03f && (!v.exact || memcmp(v.drawn, v.seen, sizeof(v.drawn)) != 0));
 		// Even one that is due anyway cannot take its time if the camera would leave the picture before it shows.
 		futureReach(v, v.shown, 2.0f / rate, later);
 		urgent = early || later[0] > 1.0f || later[1] > 1.0f;
@@ -1998,6 +1999,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		for (int i = 0; i < 2; ++i)
 			n.scale[i] = (std::max)(rest[i], (std::min)(2.0f, (std::max)(first[i], last[i]) * 1.05f));
 		memcpy(v.drawn, v.seen, sizeof(v.drawn));
+		v.exact = v.heldFor > 0.03f;
 		for (int i = 0; i < 3; ++i) {
 			v.fwd[i] = aim[0][i];
 			v.right[i] = aim[1][i] * n.scale[0];

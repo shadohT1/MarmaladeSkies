@@ -632,6 +632,7 @@ static void checkSlowSky(char* camera) {
 	};
 	const float dt = 1.0f / 280.0f;
 	const int still = redraws(dt, 0.0f);
+	const float restWide = v.shown.scale[0]; // a still view's picture has exactly the screen's resolution
 	const int turning = redraws(dt, 120.0f);
 	gShaders[slow].viewRate = 0;
 	const int untagged = redraws(dt, 0.0f);
@@ -659,13 +660,18 @@ static void checkSlowSky(char* camera) {
 			}
 			const int count = drawn - before;
 			require(count <= 61, "a fast turn redraws more than 60 times a second");
-			int wait = 0; // until a picture drawn for the exact view is up
-			do { frame(1.0f / fps, 0.0f); ++wait; } while (wait < 100 && (v.drawing || memcmp(v.drawn, v.seen, sizeof(v.drawn))));
-			printf("Slow sky turning %.0f deg/s at %.0f FPS: %d redraws, worst reach %.3f, %.2f as wide, sharp %.0f ms after stopping\n", speed, fps,
+			int wait = 0; // until a picture for the exact view, at full resolution, is up: the longest of turns that end at any point of a redraw
+			for (int turn = 0; turn < 40; ++turn) {
+				for (int i = 0; turn && i < 24 + turn; ++i) frame(1.0f / fps, speed);
+				int held = 0;
+				do { frame(1.0f / fps, 0.0f); ++held; } while (held < 100 && (v.drawing || v.shown.scale[0] > restWide || memcmp(v.drawn, v.seen, sizeof(v.drawn))));
+				wait = (std::max)(wait, held);
+			}
+			printf("Slow sky turning %.0f deg/s at %.0f FPS: %d redraws, worst reach %.3f, %.2f as wide, sharp %.0f ms after stopping at most\n", speed, fps,
 				count, worst, wide, 1000.0f * (float)wait / fps);
 			require(worst <= 1.0f, "a turn uncovered the edge of a slow sky");
 			require(speed != 400.0f || wide < 1.85f, "a turning view's picture is wider, so blurrier, than it needs to be");
-			require((float)wait / fps < 0.15f, "no fresh picture soon after the turn stopped");
+			require((float)wait / fps < 0.07f, "no sharp picture soon after the turn stopped");
 		}
 	}
 
