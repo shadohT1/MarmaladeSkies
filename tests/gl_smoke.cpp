@@ -56,6 +56,13 @@ static void checkFeedback(char* camera, int frames) {
 	if (gFboHdr) require(drewColor, "bundled feedback shader did not write color");
 }
 
+// The next frame, `sec` seconds after the last one, however long the test itself takes.
+static void renderAfter(char* camera, double sec) {
+	QueryPerformanceCounter(&gLastTime);
+	gLastTime.QuadPart -= (LONGLONG)(sec * (double)gFreq.QuadPart);
+	renderMarmaladeSkies(camera);
+}
+
 static void addFixtureShader(const char* name, const char* fragment) {
 	ShaderEntry shader = {};
 	shader.name = name;
@@ -431,7 +438,7 @@ static void checkViewCache(char* camera) {
 		const int shownBefore = view.front;
 		int frames = 0;
 		do {
-			renderMarmaladeSkies(camera);
+			renderAfter(camera, 0.001);
 			++frames;
 			require(!view.drawing || view.front == shownBefore, "a partial redraw was shown");
 		} while (view.drawing && frames < 100);
@@ -461,7 +468,7 @@ static void checkViewCache(char* camera) {
 	}
 	gPairAccumDt[gActivePair] = 0.0;
 	memcpy(camera + 0x74, views[0], sizeof(views[0]));
-	renderMarmaladeSkies(camera);
+	renderAfter(camera, 0.001);
 	require(frame == 5, "a fast turn redrew the sky more than 60 times a second");
 	gPairAccumDt[gActivePair] = 1.0 / 60.0;
 	require(gSkyView[gActivePair].width == 144, "shader quality did not scale the cached view");
@@ -487,7 +494,7 @@ static void checkViewCache(char* camera) {
 	memcpy(camera + 0x74, views[1], sizeof(views[1]));
 	int strips = 0;
 	do {
-		renderMarmaladeSkies(camera);
+		renderAfter(camera, 0.001);
 		gElapsed += 0.1;
 		++strips;
 	} while (view.drawing && strips < 100);
@@ -500,31 +507,26 @@ static void checkViewCache(char* camera) {
 		require(abs((int)cache[i] - (int)cache[0]) <= 1, "strips of one redraw used different times");
 	require(abs((int)cache[0] - 64) <= 2, "the redraw did not use its starting time");
 
-	// A steady 10 degree turn per update (600 degrees a second at 60 updates) must stay inside
-	// the shown view on every frame, although each picture is shown only after it has been
-	// drawn: with a redraw every 8 frames (drawing takes the whole interval) and every 23
-	// (about 1400 FPS).
-	for (int every : { 8, 23 }) {
+	// A steady turn of 600 degrees a second must stay inside the shown view on every frame, although each picture is
+	// shown only after it has been drawn, and SkyRate asks for only 10 a second.
+	for (int fps : { 480, 1380 }) {
 		float worst = 0.0f;
 		float yaw = 0.0f;
-		for (int f = 0; f < every * 10; ++f) {
-			yaw += 0.1745f / (float)every;
-			const float c = cosf(yaw), s = sinf(yaw);
-			const float m[9] = { c, s, 0, -s, c, 0, 0, 0, 1 };
+		for (int f = 0; f < fps / 4; ++f) {
+			yaw += 10.4720f / (float)fps;
+			const float m[9] = { cosf(yaw), sinf(yaw), 0, -sinf(yaw), cosf(yaw), 0, 0, 0, 1 };
 			memcpy(camera + 0x74, m, sizeof(m));
-			if (f % every == 0) gPairAccumDt[gActivePair] = 1.0;
-			renderMarmaladeSkies(camera);
-			gPairAccumDt[gActivePair] = 0.0;
+			renderAfter(camera, 1.0 / fps);
 			float reach[2];
 			viewReach(view.shown, m + 3, m, m + 6, reach);
-			if (f >= every * 4) worst = (std::max)(worst, reach[0]);
-			if (f >= every * 4 && (reach[0] > 1.0f || reach[1] > 1.0f)) {
-				fprintf(stderr, "GL smoke: turn left the shown view at frame %d (redraw every %d): reach %.3f\n",
-					f, every, reach[0]);
+			if (f < fps / 15) continue;
+			worst = (std::max)(worst, reach[0]);
+			if (reach[0] > 1.0f || reach[1] > 1.0f) {
+				fprintf(stderr, "GL smoke: turn left the shown view at frame %d (%d FPS): reach %.3f\n", f, fps, reach[0]);
 				exit(1);
 			}
 		}
-		printf("Steady turn, redraw every %d frames: worst reach %.3f\n", every, worst);
+		printf("Steady turn at %d FPS: worst reach %.3f\n", fps, worst);
 	}
 
 	const float identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
@@ -603,10 +605,7 @@ static void checkSlowSky(char* camera) {
 		yaw += degPerSec * 0.0174532925f * dt;
 		const float c = cosf(yaw), s = sinf(yaw), m[9] = { c, s, 0, -s, c, 0, 0, 0, 1 };
 		memcpy(camera + 0x74, m, sizeof(m));
-		LARGE_INTEGER now;
-		QueryPerformanceCounter(&now);
-		gLastTime.QuadPart = now.QuadPart - (LONGLONG)(dt * (double)gFreq.QuadPart);
-		renderMarmaladeSkies(camera);
+		renderAfter(camera, dt);
 		float reach[2], right[3];
 		for (int i = 0; i < 3; ++i) right[i] = m[i] * fov / fov90;
 		viewReach(v.shown, m + 3, right, m + 6, reach);
@@ -633,16 +632,20 @@ static void checkSlowSky(char* camera) {
 	for (float fps : { 280.0f, 60.0f }) {
 		for (float speed : { 20.0f, 120.0f, 400.0f, 600.0f }) {
 			for (int i = 0; i < (int)(fps * 0.4f); ++i) frame(1.0f / fps, speed);
-			float worst = 0.0f;
+			float worst = 0.0f, wide = 0.0f;
 			const int before = drawn;
-			for (int i = 0; i < (int)fps; ++i) worst = (std::max)(worst, frame(1.0f / fps, speed));
+			for (int i = 0; i < (int)fps; ++i) {
+				worst = (std::max)(worst, frame(1.0f / fps, speed));
+				wide = (std::max)(wide, v.shown.scale[0]);
+			}
 			const int count = drawn - before;
 			require(count <= 61, "a fast turn redraws more than 60 times a second");
 			int wait = 0; // until a picture drawn for the exact view is up
 			do { frame(1.0f / fps, 0.0f); ++wait; } while (wait < 100 && (v.drawing || memcmp(v.drawn, v.seen, sizeof(v.drawn))));
-			printf("Slow sky turning %.0f deg/s at %.0f FPS: %d redraws, worst reach %.3f, sharp %.0f ms after stopping\n", speed, fps, count, worst,
-				1000.0f * (float)wait / fps);
+			printf("Slow sky turning %.0f deg/s at %.0f FPS: %d redraws, worst reach %.3f, %.2f as wide, sharp %.0f ms after stopping\n", speed, fps,
+				count, worst, wide, 1000.0f * (float)wait / fps);
 			require(worst <= 1.0f, "a turn uncovered the edge of a slow sky");
+			require(speed != 400.0f || wide < 1.85f, "a turning view's picture is wider, so blurrier, than it needs to be");
 			require((float)wait / fps < 0.15f, "no fresh picture soon after the turn stopped");
 		}
 	}
@@ -651,7 +654,7 @@ static void checkSlowSky(char* camera) {
 
 	// A sky's cost must be its own: the previous sky's last reading is still on its way when a new one starts.
 	if (glfn.hasTimer) {
-		for (int i = 0; i < 20 || !v.timedStrips; ++i) frame(1.0f / 280.0f, 120.0f);
+		for (int i = 0; i < 20 || v.timed <= 0.0f; ++i) frame(1.0f / 280.0f, 120.0f);
 		switchToShader(cloud);
 		glFinish();
 		frame(1.0f / 280.0f, 120.0f);
@@ -662,21 +665,89 @@ static void checkSlowSky(char* camera) {
 		switchToShader(slow);
 	}
 
-	// The strip budget: a frame is 0.6 ms of world plus 3 ms a strip. Without a measurement it runs away to whole redraws.
-	for (float measured : { 0.0f, 0.003f }) {
-		SkyView model = {};
-		model.stripSec = measured;
-		float frameSec = 0.0006f;
-		for (int i = 0; i < 40; ++i) {
-			model.lastStrips = (std::min)(VIEW_STRIPS, stripsNow(model, frameSec, 60.0f));
-			frameSec = 0.0006f + 0.003f * (float)model.lastStrips;
+	// A turn that starts while a redraw is taking its time does not wait for it.
+	for (int i = 0; i < 300 && !(v.drawing && !v.urgent && v.strip > 0); ++i) frame(dt, 0.0f);
+	require(v.drawing && !v.urgent, "a still view's redraw is not spread out");
+	int late = 0;
+	for (int i = 1; i <= 100; ++i)
+		if (frame(dt, 400.0f) > 1.0f) late = i;
+	printf("Slow sky covers the view %.0f ms after a sudden fast turn starts\n", 1000.0f * dt * (float)late);
+	require(dt * (float)late < 0.05f, "a sudden turn waits for a redraw that was taking its time");
+
+	// The strip budget: frames of 10 ms, and a sky of 135 ms a redraw with a shape map, due 60 times a second. Without a
+	// measurement it draws all it is owed, however long that makes the frame.
+	for (float fine : { 1.0f, 0.25f }) {
+		for (float cost : { 0.0f, 0.135f }) {
+			SkyView model = {};
+			model.stripSec = cost / (float)VIEW_STRIPS;
+			model.fine = fine;
+			float sky = 0.0f, worst = 0.0f;
+			for (int i = 0; i < 400; ++i) {
+				if (model.strip == VIEW_STRIPS || !i) model.strip = -3;
+				const int strips = stripsNow(model, 0.010f + sky, 60.0f);
+				const float work = stripWork(model, strips);
+				model.strip += strips;
+				model.lastSec = work * model.stripSec;
+				sky = work * 0.135f / (float)VIEW_STRIPS;
+				worst = (std::max)(worst, sky);
+			}
+			if (cost > 0.0f) require(worst <= 0.0051f, "a slow sky takes more than half as long as the rest of the frame");
+			else require(worst > 0.03f, "the strip model no longer shows the slowdown it guards against");
 		}
-		if (measured > 0.0f) require(model.lastStrips == 1, "a slow sky feeds its own slowdown");
-		else require(model.lastStrips == VIEW_STRIPS, "the strip model no longer shows the slowdown it guards against");
 	}
-	SkyView capped = {}; // 60 FPS with time to spare still finishes a redraw in a few frames
-	capped.stripSec = 0.001f;
-	require(stripsNow(capped, 1.0f / 60.0f, 60.0f) >= 8, "a fast GPU at a low frame rate must keep up");
+	SkyView capped = {}; // 60 FPS with time to spare still finishes a redraw at once
+	capped.stripSec = 0.008f / (float)VIEW_STRIPS;
+	capped.fine = 1.0f;
+	require(stripsNow(capped, 1.0f / 60.0f, 60.0f) == VIEW_STRIPS, "a fast GPU at a low frame rate must keep up");
+	SkyView even = {}; // 3 ms, ten times a second at 280 FPS: a little on many frames
+	even.stripSec = 0.003f / (float)VIEW_STRIPS;
+	even.fine = 1.0f;
+	int frames = 0, most = 0;
+	for (; even.strip < VIEW_STRIPS && frames < 100; ++frames) {
+		const int strips = stripsNow(even, dt, 10.0f);
+		even.strip += strips;
+		most = (std::max)(most, strips);
+	}
+	require(frames > 20 && frames <= 28 && most <= VIEW_STRIPS / 8, "a redraw is not spread evenly over its interval");
+
+	// A graphics card that needs 135 ms a redraw draws fewer pixels while the view turns, and all of them once it stops.
+	const bool hadTimer = glfn.hasTimer;
+	glfn.hasTimer = false; // keeps the cost set here
+	auto slowFrame = [&](float degPerSec) {
+		gSkyView[gActivePair].stripSec = 0.135f / (float)VIEW_STRIPS;
+		return frame(1.0f / 70.0f, degPerSec);
+	};
+	auto pixel = [&](int x, int y, unsigned char px[4]) {
+		glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	};
+	int checked = 0;
+	for (int i = 0; i < 70; ++i) {
+		if (slowFrame(60.0f) > 1.0f || v.shown.width == v.width) continue;
+		const float s = 8.5f / 128.0f - 1.0f, c = cosf(yaw), n = sinf(yaw), d[3] = { -n + s * c, c + s * n, s };
+		unsigned char px[4];
+		pixel(8, 8, px);
+		for (int k = 0; k < 3; ++k)
+			require(fabsf((float)px[k] - 127.5f - 127.5f * d[k] / sqrtf(dot3(d, d))) < 4.0f, "a picture with fewer pixels points the wrong way");
+		++checked;
+	}
+	printf("Slow GPU: %d of 70 frames of a turn showed fewer pixels, %dx%d of %dx%d\n", checked, v.shown.width, v.shown.height, v.width, v.height);
+	require(checked > 40 && v.shown.width >= v.width / 2 && v.shown.height >= v.height / 2, "a slow GPU draws every pixel of a turning view");
+	for (int i = 0; i < 140; ++i) slowFrame(0.0f);
+	require(v.shown.width == v.width && v.shown.height == v.height, "a view standing still is not at full resolution");
+
+	// Beyond such a picture its edge repeats, not what an older, larger one left in the rest of the texture.
+	switchToShader(findShaderIndex("test_view_time"));
+	gElapsed = 0.75;
+	for (int i = 0; i < 140; ++i) { gElapsed = 0.75; slowFrame(0.0f); }
+	for (int i = 0; i < 70; ++i) { gElapsed = 0.25; slowFrame(60.0f); }
+	require(gSkyView[gActivePair].shown.width < gSkyView[gActivePair].width, "a slow GPU draws every pixel of a turning view");
+	require(slowFrame(70.0f * 90.0f) > 1.0f, "the test turn does not leave the picture");
+	for (int x : { 0, 128, 255 }) {
+		unsigned char px[4];
+		pixel(x, 128, px);
+		require(abs((int)px[0] - 64) <= 2, "an older picture shows beside one with fewer pixels");
+	}
+	glfn.hasTimer = hadTimer;
 
 	const float identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 	memcpy(camera + 0x74, identity, sizeof(identity));
@@ -736,8 +807,7 @@ static void checkShapeMap(char* camera) {
 			gElapsed += 0.3;
 			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 			glClear(GL_COLOR_BUFFER_BIT);
-			gLastTime.QuadPart -= (LONGLONG)(gFreq.QuadPart / 250);
-			renderMarmaladeSkies(camera);
+			renderAfter(camera, 1.0 / 250.0);
 			glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
 			requireNoGlError(what);
 			for (size_t p = 0; p < px.size(); p += 4) {
@@ -823,9 +893,7 @@ static void checkLiveHaze(char* camera) {
 	auto frames = [&](int n, int fps = 20) {
 		for (int i = 0; i < n; ++i) {
 			activeHazeColor(last);
-			QueryPerformanceCounter(&gLastTime);
-			gLastTime.QuadPart -= gFreq.QuadPart / fps;
-			renderMarmaladeSkies(camera);
+			renderAfter(camera, 1.0 / fps);
 			activeHazeColor(h);
 			for (int c = 0; c < 3; ++c) biggest = (std::max)(biggest, fabsf(h[c] - last[c]));
 		}

@@ -468,17 +468,18 @@ SKY_WARP
 
 #undef SKY_WARP
 
-// Reprojects the cached sky view onto the live camera. The three vectors invert the cached
-// camera basis, so an unmoved camera samples exact texel centers.
+// Reprojects the cached sky view onto the live camera. The camera vectors are given in the cached camera's own basis, so
+// an unmoved camera samples exact texel centers. uFit: half the part of the texture in use, and how far out the centres
+// of its edge pixels are, which repeat beyond it.
 static const char* VIEW_PROJECT_SHADER_SRC =
 "#version 120\n"
 "uniform sampler2D uTex;\n"
-"uniform vec3 uViewX, uViewY, uViewZ;\n"
+"uniform vec4 uFit;\n"
 "uniform float uAlpha;\n"
 "varying vec3 vRay;\n"
 "void main() {\n"
-"    vec2 ndc = vec2(dot(vRay, uViewX), dot(vRay, uViewY)) / max(dot(vRay, uViewZ), 1e-5);\n"
-"    gl_FragColor = vec4(texture2D(uTex, ndc * 0.5 + 0.5).rgb, uAlpha);\n"
+"    vec2 ndc = clamp(vRay.xy / max(vRay.z, 1e-5), -uFit.zw, uFit.zw);\n"
+"    gl_FragColor = vec4(texture2D(uTex, ndc * uFit.xy + uFit.xy).rgb, uAlpha);\n"
 "}\n";
 
 // The shape map, for skies that name MARMALADE_SHAPES. Their function shapes(p, layer), p in km from the camera across
@@ -671,7 +672,7 @@ static GLint gProjLocAxis = -1;
 
 static GLuint gViewProg = 0;
 static GLint gViewLocTex = -1, gViewLocAlpha = -1;
-static GLint gViewLocX = -1, gViewLocY = -1, gViewLocZ = -1;
+static GLint gViewLocFit = -1;
 static GLint gViewLocFwd = -1, gViewLocRight = -1, gViewLocUp = -1;
 
 // High-range OpenGL texture IDs ("MS" = 0x4D53xxxx).
@@ -718,6 +719,7 @@ static bool gFboHdr = false;
 struct ViewBasis {
 	float invX[3], invY[3], invZ[3]; // inverse of the cached camera basis
 	float scale[2];                  // how much wider than the screen that basis is
+	int width, height;               // the pixels it fills, from the texture's corner
 };
 struct SkyView {
 	GLuint fbo[2], tex[2];           // tex[front] is shown, the other one is being drawn
@@ -726,8 +728,9 @@ struct SkyView {
 	int width, height;
 	ViewBasis shown, next;
 	bool drawing;                    // a redraw is in progress
-	int strip;                       // strips of it already drawn
-	unsigned startedAt, delay;       // frame it started; frames the last one took to show
+	bool urgent;                     // the camera is waiting for it
+	int strip;                       // strips of it already drawn; below 0, layers of the shape map still to draw
+	float owed;                      // strips its pace has asked for and not been given
 	float fwd[3], right[3], up[3];   // its camera, time and audio
 	double elapsed;
 	AudioSnapshot snap;
@@ -738,13 +741,12 @@ struct SkyView {
 	float seen[3][3], turn[3][3];
 	float drawn[3][3];               // the live camera when the last redraw started
 	float heldFor;
-	double startedSec;
-	float delaySec;                  // seconds the last redraw took to show
-	GLuint timer;                    // GPU timer query, and the strips it is timing (0: none)
-	int timedStrips, lastStrips;     // lastStrips: drawn last frame
-	float stripSec;                  // GPU time of one strip, 0 until measured
+	GLuint timer;                    // GPU timer query, and the full-size strips it is timing (0: none)
+	float timed;
+	float stripSec, fine;            // GPU time of one full-size strip, 0 until measured; this redraw's share of that
+	float lastSec;                   // GPU time of the strips drawn last frame
 };
-static const int VIEW_STRIPS = 8;
+static const int VIEW_STRIPS = 64;
 static SkyView gSkyView[2] = {};
 
 // The live horizon colour of each pair's sky, for skies whose haze tag says "live". The sky is drawn small, all round
@@ -1521,9 +1523,7 @@ static bool ensureGLReady() {
 		if (gViewProg) {
 			gViewLocTex = glfn.glGetUniformLocation(gViewProg, "uTex");
 			gViewLocAlpha = glfn.glGetUniformLocation(gViewProg, "uAlpha");
-			gViewLocX = glfn.glGetUniformLocation(gViewProg, "uViewX");
-			gViewLocY = glfn.glGetUniformLocation(gViewProg, "uViewY");
-			gViewLocZ = glfn.glGetUniformLocation(gViewProg, "uViewZ");
+			gViewLocFit = glfn.glGetUniformLocation(gViewProg, "uFit");
 			gViewLocFwd = glfn.glGetUniformLocation(gViewProg, "uCamForward");
 			gViewLocRight = glfn.glGetUniformLocation(gViewProg, "uCamRight");
 			gViewLocUp = glfn.glGetUniformLocation(gViewProg, "uCamUp");
@@ -1548,13 +1548,17 @@ static bool ensureGLReady() {
 	return !gShaders.empty();
 }
 
-static void drawFullscreenQuad() {
+static void drawQuad(float x0, float y0, float x1, float y1) {
 	glBegin(GL_QUADS);
-	glVertex2f(-1.0f, -1.0f);
-	glVertex2f( 1.0f, -1.0f);
-	glVertex2f( 1.0f,  1.0f);
-	glVertex2f(-1.0f,  1.0f);
+	glVertex2f(x0, y0);
+	glVertex2f(x1, y0);
+	glVertex2f(x1, y1);
+	glVertex2f(x0, y1);
 	glEnd();
+}
+
+static void drawFullscreenQuad() {
+	drawQuad(-1.0f, -1.0f, 1.0f, 1.0f);
 }
 
 static void mulRowMat3(const float* m, float x, float y, float z, float out[3]) {
@@ -1638,14 +1642,15 @@ static void bindShaderUniforms(const ShaderProgram& sh, int frame, float dt, flo
 	if (sh.locShapes >= 0) glfn.glUniform1i(sh.locShapes, SHAPES_UNIT);
 }
 
-// Puts a sky's shape map on SHAPES_UNIT, first drawing it for the current gElapsed if asked to, and leaves unit 0
-// active. Drawing changes the framebuffer, viewport, program and blending: set those up for the sky itself afterwards.
-static void useShapes(const ShaderEntry& sh, int pair, bool draw) {
+// Puts a sky's shape map on SHAPES_UNIT, first drawing its layers from `layer` up to `end` for the current gElapsed, and
+// leaves unit 0 active. Drawing changes the framebuffer, viewport, program and blending: set those up for the sky itself
+// afterwards.
+static void useShapes(const ShaderEntry& sh, int pair, int layer, int end) {
 	if (!sh.shapes.program) return;
 	glfn.glActiveTexture(GL_TEXTURE0 + SHAPES_UNIT);
 	glBindTexture(GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair);
 	glfn.glActiveTexture(GL_TEXTURE0);
-	if (!draw) return;
+	if (layer >= end) return;
 	if (gShapesLayers[pair] != sh.shapeLayers) {
 		gShapesLayers[pair] = sh.shapeLayers;
 		glBindTexture(GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair);
@@ -1669,7 +1674,8 @@ static void useShapes(const ShaderEntry& sh, int pair, bool draw) {
 	glDisable(GL_BLEND);
 	glfn.glUseProgram(sh.shapes.program);
 	bindShaderUniforms(sh.shapes, 0, 0.0f, 1.0f, 1.0f, 1.0f, none, none, none, none);
-	drawFullscreenQuad();
+	const float row = 2.0f / (float)sh.shapeLayers;
+	drawQuad(-1.0f, row * (float)layer - 1.0f, 1.0f, row * (float)end - 1.0f);
 }
 
 // Fills the noise texture once per context. The GPU draws it, so every value rounds exactly like the hash in the
@@ -1797,6 +1803,7 @@ static void invertBasis(const float F[3], const float R[3], const float U[3], Vi
 static void trackCamera(SkyView& v, const float* const cam[3], float dt) {
 	const float eps = 1e-6f * sqrtf(dot3(cam[0], cam[0]));
 	const float follow = 1.0f - expf(-dt / 0.02f); // smooths the uneven steps of the mouse
+	const bool cut = dot3(cam[0], v.seen[0]) < 0.7f * dot3(cam[0], cam[0]); // 45 degrees at once: another view, no turn
 	bool moved = false;
 	for (int b = 0; b < 3; ++b) {
 		for (int i = 0; i < 3; ++i) {
@@ -1808,27 +1815,59 @@ static void trackCamera(SkyView& v, const float* const cam[3], float dt) {
 	if (moved)
 		for (int b = 0; b < 3; ++b) memcpy(v.seen[b], cam[b], sizeof(v.seen[b]));
 	v.heldFor = moved ? 0.0f : v.heldFor + dt;
-	if (v.heldFor > 0.05f) memset(v.turn, 0, sizeof(v.turn));
+	if (cut || v.heldFor > 0.05f) memset(v.turn, 0, sizeof(v.turn));
 }
 
-// How far the screen will reach into picture b on each axis if the camera keeps turning for `ahead` more seconds.
-static void futureReach(const SkyView& v, const ViewBasis& b, float ahead, float reach[2]) {
-	float cam[3][3];
+// The camera after `ahead` more seconds of turning as it does now.
+static void futureCamera(const SkyView& v, float ahead, float cam[3][3]) {
 	// Adding the turn as a straight line falls short of the angle a, reaching only atan(a): add tan(a) instead.
 	const float speed = sqrtf(dot3(v.turn[0], v.turn[0]) / dot3(v.seen[0], v.seen[0]));
 	if (speed > 1e-3f) ahead = tanf((std::min)(1.2f, speed * ahead)) / speed;
 	for (int k = 0; k < 3; ++k)
 		for (int i = 0; i < 3; ++i) cam[k][i] = v.seen[k][i] + v.turn[k][i] * ahead;
+}
+
+// How far the screen will then reach into picture b on each axis.
+static void futureReach(const SkyView& v, const ViewBasis& b, float ahead, float reach[2]) {
+	float cam[3][3];
+	futureCamera(v, ahead, cam);
 	viewReach(b, cam[0], cam[1], cam[2], reach);
 }
 
-// Strips to draw this frame so that a redraw takes 1/rate seconds, but never more GPU time than the rest of the frame
-// takes: a slow sky lengthens the frame, and catching up with more strips would only lengthen the next one too.
-static int stripsNow(const SkyView& v, float dt, float rate) {
-	int strips = (int)ceilf(VIEW_STRIPS * dt * rate);
-	if (v.stripSec > 0.0f)
-		strips = (std::min)(strips, (int)((dt - (float)v.lastStrips * v.stripSec) / v.stripSec));
-	return (std::max)(1, strips);
+// How many frames a redraw takes: its whole interval, or if urgent an 80th of a second and 8 frames at most. And the most
+// strips one of them may draw: no more GPU time than half of what the rest of the frame takes. A slow sky lengthens the
+// frame, and catching up would only lengthen the next one too.
+static int redrawFrames(const SkyView& v, float dt, float rate, bool urgent, float stripSec, int& most) {
+	int frames = (int)(std::min)(1e6f, (std::max)(1.0f, 1.0f / (dt * (urgent ? 80.0f : rate)) + 0.01f));
+	if (urgent) frames = (std::min)(frames, 8);
+	most = VIEW_STRIPS;
+	if (stripSec > 0.0f) most = (std::max)(1, (int)(std::min)((float)VIEW_STRIPS, 0.5f * (dt - v.lastSec) / stripSec));
+	return (std::max)(frames, (VIEW_STRIPS + most - 1) / most);
+}
+
+// Strips to draw this frame. A redraw is spread evenly over its interval, but a strip or two are too little work to fill
+// a fast graphics card, so they are saved up for a quarter of a millisecond's worth (an eighth, if not measured yet).
+static int stripsNow(SkyView& v, float dt, float rate) {
+	const float stripSec = v.stripSec * v.fine;
+	int most;
+	const int frames = redrawFrames(v, dt, rate, v.urgent, stripSec, most);
+	v.owed += (float)VIEW_STRIPS / (float)frames;
+	// The shape map does not shrink with the picture: a layer always costs about as much as a full-size strip.
+	if (v.strip < 0 && v.fine < 1.0f) return (std::min)(-v.strip, (std::max)(1, (int)((float)most * v.fine)));
+	const int left = VIEW_STRIPS - v.strip;
+	int batch = VIEW_STRIPS / 8;
+	if (stripSec > 0.0f) batch = (std::min)(batch, (int)ceilf(0.00025f / stripSec));
+	const int due = (int)(v.owed + 0.01f);
+	if (due < (std::min)((std::min)(batch, most), left)) return 0;
+	const int strips = (std::min)((std::min)(due, most), left);
+	v.owed -= (float)strips;
+	return strips;
+}
+
+// What the next `strips` cost, in full-size strips.
+static float stripWork(const SkyView& v, int strips) {
+	const int layers = (std::min)((std::max)(0, -v.strip), strips);
+	return (float)layers + (float)(strips - layers) * v.fine;
 }
 
 // Returns false if the cache is unavailable and the caller must draw directly.
@@ -1849,77 +1888,84 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		return false;
 	}
 
-	// Leaving the cached view renders early, but never more than 60 times a second: redrawing
-	// every frame of a fast turn would saturate the GPU. Uncovered edges repeat until then.
-	float reach[2];
-	viewReach(v.shown, camFwd, camRight, camUp, reach);
-	const bool outside = reach[0] > 1.0f || reach[1] > 1.0f;
 	// A new size or a new shader on this pair has nothing to show yet: draw it whole now.
 	const bool restart = resized || gPairFrame[pair] == 0;
 	const float* const cam[3] = { camFwd, camRight, camUp };
 	if (restart) {
 		v.drawing = false;
 		v.stripSec = 0.0f; // another sky, or another size: forget the cost, and the reading still on its way
-		v.timedStrips = 0;
+		v.timed = v.lastSec = 0.0f;
 		for (int b = 0; b < 3; ++b) memcpy(v.seen[b], cam[b], sizeof(v.seen[b]));
 	}
 	trackCamera(v, cam, frameDt);
 
 	// Slow clouds (the "rate" tag) barely move between redraws, and turning only moves the picture, so redraw as often
-	// as the clouds need at this Speed. Redraw early when the camera is about to leave the picture (each is wide enough
-	// for the tag's own rate), zooms, or has just stopped (a picture drawn for the exact view is sharpest).
-	const bool slow = sh.viewRate > 0;
-	const float fullRate = slow ? (std::min)((float)gSkyRate, sh.viewRate * (std::max)(1.0f, gSpeed)) : (float)gSkyRate;
-	const float rate = slow ? (std::min)(fullRate, (std::max)(4.0f, sh.viewRate * gSpeed)) : fullRate;
-	bool early = outside;
-	if (slow && !restart) {
-		futureReach(v, v.shown, v.delaySec + 2.0f * frameDt, reach);
-		early = early || reach[0] > 1.0f || reach[1] > 1.0f;
-		const float zoom = sqrtf(dot3(camRight, camRight) / dot3(v.drawn[1], v.drawn[1]));
-		early = early || fabsf(zoom - 1.0f) > 0.01f;
-		early = early || (v.heldFor > 0.03f && memcmp(v.drawn, v.seen, sizeof(v.drawn)) != 0);
+	// as the clouds need at this Speed. Redraw early, and quickly, when the camera is about to leave the picture, zooms,
+	// or has just stopped (a picture drawn for the exact view is sharpest), but never more than 60 times a second:
+	// redrawing every frame of a fast turn would saturate the GPU. Uncovered edges repeat until then.
+	const float rate = (std::min)((float)gSkyRate, sh.viewRate > 0 ? (std::max)(4.0f, sh.viewRate * gSpeed) : 1e6f);
+	auto showSec = [&](bool urgent, float fine) { // from the start of a redraw until it is on screen
+		int most;
+		const int frames = redrawFrames(v, frameDt, rate, urgent, v.stripSec * fine, most);
+		return (float)(frames - 1) * (frameDt - v.lastSec + (float)VIEW_STRIPS / (float)frames * v.stripSec * fine);
+	};
+	// A graphics card too slow to finish within 30 ms draws fewer pixels while the view turns, down to a quarter.
+	float shows = showSec(true, 1.0f), fine = 1.0f;
+	if (v.heldFor < 0.03f && shows > 0.03f) {
+		fine = (std::max)(0.25f, 0.03f / shows);
+		shows = showSec(true, fine);
 	}
+	bool early = false, urgent = false;
+	if (!restart) {
+		float reach[2], later[2];
+		futureReach(v, v.shown, shows + 2.0f * frameDt, reach);
+		const float zoom = sqrtf(dot3(camRight, camRight) / dot3(v.drawn[1], v.drawn[1]));
+		early = reach[0] > 1.0f || reach[1] > 1.0f || fabsf(zoom - 1.0f) > 0.01f ||
+			(v.heldFor > 0.03f && memcmp(v.drawn, v.seen, sizeof(v.drawn)) != 0);
+		// Even one that is due anyway cannot take its time if the camera would leave the picture before it shows.
+		futureReach(v, v.shown, 2.0f / rate, later);
+		urgent = early || later[0] > 1.0f || later[1] > 1.0f;
+	}
+	if (!urgent) {
+		fine = 1.0f;
+		shows = showSec(false, 1.0f);
+	}
+	// A redraw spread over its interval would show too late, and for where the camera was: start again.
+	const bool overtaken = v.drawing && !v.urgent && early;
 	advanced = false;
-	if (v.drawing) {
+	if (v.drawing && !overtaken) {
 		gPairAccumDt[pair] += (double)dt; // the next interval counts from this redraw's start
 	} else {
 		advanced = updateDue(pair, gPairFrame[pair], dt,
-			restart || (early && gPairAccumDt[pair] + dt >= 1.0 / 60.0), rate);
+			restart || overtaken || (early && gPairAccumDt[pair] + dt >= 1.0 / 60.0), rate);
 	}
 	if (advanced) {
-		// Expect the camera to keep turning as fast as since the last redraw started, for the
-		// interval plus the frames this picture waits before it is shown, and spread the same
-		// pixels over a view wide enough for that. Standing still gives exactly screen resolution.
-		const unsigned interval = gFrameCounter - v.startedAt;
-		const float late = interval ? (std::min)(1.0f, (float)v.delay / (float)interval) : 0.0f;
-		v.startedAt = gFrameCounter;
+		v.urgent = urgent;
+		v.fine = fine;
+		// Expect the camera to keep turning as it does now. Aim the picture near the middle of what the screen will pass
+		// over from when it shows until the next one can (a little short of it: turns end, and no aim holds for longer
+		// than a tenth of a second), and spread the same pixels over a view wide enough for all of that. Standing still
+		// gives exactly screen resolution. The numbers did best in a simulation of aiming at 280 FPS.
+		const float lasts = shows + (std::max)(shows, 1.75f / (urgent ? (std::max)(40.0f, rate) : rate));
 		const float rest[2] = { (float)width / (float)vp[2], (float)height / (float)vp[3] };
+		float aim[3][3], first[2], last[2];
+		futureCamera(v, (std::min)(0.1f, 0.4f * (shows + lasts)), aim);
 		ViewBasis& n = v.next;
-		// Extrapolate the turn as an angle: in screen units it grows faster than linearly.
-		const float fwdLen = sqrtf(dot3(camFwd, camFwd));
-		const float halfTan[2] = { sqrtf(dot3(camRight, camRight)) / fwdLen, sqrtf(dot3(camUp, camUp)) / fwdLen };
-		for (int i = 0; i < 2; ++i) {
-			const float half = atanf(halfTan[i]);
-			const float seen = atanf(reach[i] * v.shown.scale[i] * halfTan[i]);
-			const float want = (std::min)(1.5f, half + (1.0f + late) * (seen - half));
-			n.scale[i] = (std::max)(rest[i], (std::min)(2.0f, tanf(want) / halfTan[i] * 1.05f));
-		}
-		if (slow) {
-			// Redraws come at uneven times, so use the turn itself: far enough for the next one to be on screen.
-			ViewBasis exact;
-			invertBasis(camFwd, camRight, camUp, exact);
-			float need[2];
-			futureReach(v, exact, 1.0f / fullRate + v.delaySec, need);
-			for (int i = 0; i < 2; ++i) n.scale[i] = (std::max)(rest[i], (std::min)(2.0f, need[i] * 1.05f));
-		}
+		n.width = (int)((float)v.width * sqrtf(fine) + 0.5f);
+		n.height = (int)((float)v.height * sqrtf(fine) + 0.5f);
+		ViewBasis exact;
+		invertBasis(aim[0], aim[1], aim[2], exact);
+		futureReach(v, exact, shows, first);
+		futureReach(v, exact, lasts, last);
+		for (int i = 0; i < 2; ++i)
+			n.scale[i] = (std::max)(rest[i], (std::min)(2.0f, (std::max)(first[i], last[i]) * 1.05f));
 		memcpy(v.drawn, v.seen, sizeof(v.drawn));
-		v.startedSec = gWallClockSec;
 		for (int i = 0; i < 3; ++i) {
-			v.fwd[i] = camFwd[i];
-			v.right[i] = camRight[i] * n.scale[0];
-			v.up[i] = camUp[i] * n.scale[1];
+			v.fwd[i] = aim[0][i];
+			v.right[i] = aim[1][i] * n.scale[0];
+			v.up[i] = aim[2][i] * n.scale[1];
 		}
-		invertBasis(camFwd, v.right, v.up, n);
+		invertBasis(v.fwd, v.right, v.up, n);
 		// Every strip uses the time, audio and haze of the redraw's start, so strips meet without seams.
 		v.elapsed = gElapsed;
 		v.snap = gSnap;
@@ -1930,68 +1976,61 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		glBindTexture(GL_TEXTURE_2D, v.audioTex);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, v.snap.tex);
 		v.drawing = true;
-		v.strip = 0;
+		v.strip = sh.shapes.program ? -sh.shapeLayers : 0;
+		v.owed = (float)-v.strip;
 	}
 	int strips = 0;
 	if (v.drawing) {
-		// One strip a frame, unless that would not finish within the update interval (below
-		// VIEW_STRIPS * rate FPS); all of them when there is nothing to show yet. While turning, slow clouds
-		// finish in half their interval: the sooner a picture shows, the less of the turn it has to guess.
-		if (v.timedStrips) {
+		if (v.timed > 0.0f) {
 			GLint ready = 0, ns = 0;
 			glfn.glGetQueryObjectiv(v.timer, GL_QUERY_RESULT_AVAILABLE, &ready);
 			if (ready) {
 				glfn.glGetQueryObjectiv(v.timer, GL_QUERY_RESULT, &ns);
-				const float sec = (float)ns * 1e-9f / (float)v.timedStrips;
+				const float sec = (float)ns * 1e-9f / v.timed;
 				v.stripSec = v.stripSec > 0.0f ? v.stripSec + (sec - v.stripSec) * 0.25f : sec;
-				v.timedStrips = 0;
+				v.timed = 0.0f;
 			}
 		}
-		strips = restart ? VIEW_STRIPS : stripsNow(v, frameDt, slow ? (v.heldFor > 0.05f ? rate : 2.0f * fullRate) : (float)gSkyRate);
-		strips = (std::min)(strips, VIEW_STRIPS - v.strip);
-		useShapes(sh, pair, advanced); // drawn with the first strip, for all of them
-		glfn.glBindFramebuffer(GL_FRAMEBUFFER, v.fbo[1 - v.front]);
-		glViewport(0, 0, v.width, v.height);
-		glDisable(GL_BLEND);
-		glfn.glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, v.audioTex);
-		glfn.glUseProgram(sh.program);
-		std::swap(gElapsed, v.elapsed); // bindShaderUniforms reads the globals
-		std::swap(gSnap, v.snap);
-		bindShaderUniforms(sh, v.frame, v.dt, (float)v.width, (float)v.height, 1.0f,
-			v.fwd, v.right, v.up, v.haze);
-		std::swap(gElapsed, v.elapsed);
-		std::swap(gSnap, v.snap);
-		// Vertical strips: each crosses the horizon, where most skies spend their time, so
-		// strips cost about the same. Edges fall on even pixel columns, and vRay is linear in
-		// vNdc, so a part of the quad shades exactly the pixels the whole quad would.
-		const int end = v.strip + strips;
-		const int col0 = (v.width * v.strip / VIEW_STRIPS) & ~1;
-		const int col1 = end == VIEW_STRIPS ? v.width : (v.width * end / VIEW_STRIPS) & ~1;
-		const float x0 = -1.0f + 2.0f * (float)col0 / (float)v.width;
-		const float x1 = -1.0f + 2.0f * (float)col1 / (float)v.width;
+		strips = restart ? VIEW_STRIPS - v.strip : stripsNow(v, frameDt, rate);
+	}
+	const float work = stripWork(v, strips);
+	if (strips > 0) {
 		GLint otherQuery = 1;
-		if (glfn.hasTimer && !v.timedStrips) glfn.glGetQueryiv(GL_TIME_ELAPSED, GL_CURRENT_QUERY, &otherQuery);
+		if (glfn.hasTimer && v.timed <= 0.0f) glfn.glGetQueryiv(GL_TIME_ELAPSED, GL_CURRENT_QUERY, &otherQuery);
 		const bool timing = !otherQuery; // only one may run: leave another plugin's alone
 		if (timing) {
 			if (!v.timer) glfn.glGenQueries(1, &v.timer);
 			glfn.glBeginQuery(GL_TIME_ELAPSED, v.timer);
 		}
-		glBegin(GL_QUADS);
-		glVertex2f(x0, -1.0f);
-		glVertex2f(x1, -1.0f);
-		glVertex2f(x1,  1.0f);
-		glVertex2f(x0,  1.0f);
-		glEnd();
+		std::swap(gElapsed, v.elapsed); // bindShaderUniforms reads the globals
+		std::swap(gSnap, v.snap);
+		const int begin = (std::max)(0, v.strip), end = v.strip + strips;
+		useShapes(sh, pair, sh.shapeLayers + v.strip, sh.shapeLayers + (std::min)(0, end));
+		if (end > 0) {
+			const int w = v.next.width, h = v.next.height;
+			glfn.glBindFramebuffer(GL_FRAMEBUFFER, v.fbo[1 - v.front]);
+			glViewport(0, 0, w, h);
+			glDisable(GL_BLEND);
+			glfn.glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, v.audioTex);
+			glfn.glUseProgram(sh.program);
+			bindShaderUniforms(sh, v.frame, v.dt, (float)w, (float)h, 1.0f, v.fwd, v.right, v.up, v.haze);
+			// Vertical strips: each crosses the horizon, where most skies spend their time, so
+			// strips cost about the same. Edges fall on even pixel columns, and vRay is linear in
+			// vNdc, so a part of the quad shades exactly the pixels the whole quad would.
+			const int col0 = (w * begin / VIEW_STRIPS) & ~1;
+			const int col1 = end == VIEW_STRIPS ? w : (w * end / VIEW_STRIPS) & ~1;
+			drawQuad(-1.0f + 2.0f * (float)col0 / (float)w, -1.0f, -1.0f + 2.0f * (float)col1 / (float)w, 1.0f);
+		}
+		std::swap(gElapsed, v.elapsed);
+		std::swap(gSnap, v.snap);
 		if (timing) {
 			glfn.glEndQuery(GL_TIME_ELAPSED);
-			v.timedStrips = strips;
+			v.timed = work;
 		}
-		v.strip += strips;
-		if (v.strip == VIEW_STRIPS) {
+		v.strip = end;
+		if (end == VIEW_STRIPS) {
 			v.drawing = false;
-			v.delay = gFrameCounter - v.startedAt;
-			v.delaySec = (std::min)(0.2f, (float)(gWallClockSec - v.startedSec));
 			v.front = 1 - v.front;
 			v.shown = v.next;
 		}
@@ -1999,7 +2038,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		glViewport(vp[0], vp[1], vp[2], vp[3]);
 	}
 
-	v.lastStrips = strips;
+	v.lastSec = work * v.stripSec;
 
 	const ViewBasis& b = v.shown;
 	setBlendState(alphaVal, forceBlend);
@@ -2008,12 +2047,11 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 	glfn.glUseProgram(gViewProg);
 	if (gViewLocTex >= 0) glfn.glUniform1i(gViewLocTex, 0);
 	if (gViewLocAlpha >= 0) glfn.glUniform1f(gViewLocAlpha, alphaVal);
-	if (gViewLocX >= 0) glfn.glUniform3f(gViewLocX, b.invX[0], b.invX[1], b.invX[2]);
-	if (gViewLocY >= 0) glfn.glUniform3f(gViewLocY, b.invY[0], b.invY[1], b.invY[2]);
-	if (gViewLocZ >= 0) glfn.glUniform3f(gViewLocZ, b.invZ[0], b.invZ[1], b.invZ[2]);
-	if (gViewLocFwd >= 0) glfn.glUniform3f(gViewLocFwd, camFwd[0], camFwd[1], camFwd[2]);
-	if (gViewLocRight >= 0) glfn.glUniform3f(gViewLocRight, camRight[0], camRight[1], camRight[2]);
-	if (gViewLocUp >= 0) glfn.glUniform3f(gViewLocUp, camUp[0], camUp[1], camUp[2]);
+	if (gViewLocFit >= 0) glfn.glUniform4f(gViewLocFit, 0.5f * (float)b.width / (float)v.width, 0.5f * (float)b.height / (float)v.height,
+		1.0f - 1.0f / (float)b.width, 1.0f - 1.0f / (float)b.height);
+	const GLint loc[3] = { gViewLocFwd, gViewLocRight, gViewLocUp };
+	for (int i = 0; i < 3; ++i) // the live camera, seen from the picture's
+		if (loc[i] >= 0) glfn.glUniform3f(loc[i], dot3(cam[i], b.invX), dot3(cam[i], b.invY), dot3(cam[i], b.invZ));
 	drawFullscreenQuad();
 	return true;
 }
@@ -2083,7 +2121,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 		// drawn
 	} else {
 		if (sh.shapes.program) {
-			useShapes(sh, fboPair, true);
+			useShapes(sh, fboPair, 0, sh.shapeLayers);
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
 			glViewport(vp[0], vp[1], vp[2], vp[3]);
 		}
@@ -2172,7 +2210,7 @@ static void measureLiveHaze(int pair, float dt, GLint prevFbo) {
 	}
 	if (ready) {
 		glDisable(GL_BLEND);
-		useShapes(sh, pair, false);
+		useShapes(sh, pair, 0, 0);
 		glBindTexture(GL_TEXTURE_2D, gAudioTex);
 		glfn.glUseProgram(sh.program);
 		// Without its fog, and with the fixed tag as uHazeColor, the sky cannot see the colour measured from it.
