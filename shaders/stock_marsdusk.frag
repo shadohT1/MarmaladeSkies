@@ -89,7 +89,8 @@ float billows(vec3 q, float lod, int count, float cell0) {
     return v;
 }
 
-// Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
+// Puffs: one rounded bump per cell, its centre jittered. Its height is sqrt(max(puffs, 0)): 1 at a puff's
+// centre, 0 at its rim and between puffs.
 // The lattice repeats every `cells` along the wind, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
     // A puff's radius is 0.6 and its centre within 0.375 of its cell's, so only these 4 cells can reach c.
@@ -100,11 +101,30 @@ float puffs(vec2 c, float cells) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
-            best = min(best, length(n + 0.5 + j * 0.75 - c));
+            vec2 q = n + 0.5 + j * 0.75 - c;
+            best = min(best, dot(q, q));
         }
     }
-    float r = best / 0.6;
-    return sqrt(max(1.0 - r * r, 0.0));
+    return 1.0 - best / 0.36;
+}
+
+// The deck's big shapes at p, km from the camera: heaps, lumps, cover and the afterglow's patches. They are the same at
+// every height, so the plugin draws them once per redraw into a map that shapeMap() reads.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    float u = dot(p * FS, ALONG) + mod(iTime * 0.004, WRAP_KM);  // pattern km along the wind
+    float v = dot(p * FS, vec2(-ALONG.y, ALONG.x));              // across it
+    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 64.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 64.0)) - 0.5;
+    // Heaps (4 by 3.3 km) carrying smaller lumps (1.6 by 1.25 km). Drawn out a little along the wind, toward the
+    // stock sky's streaks (64 and 160 per wrap).
+    float big = puffs(vec2(u * 0.25, v * 0.3) + wp * 0.5, 64.0);
+    float med = puffs(vec2(u * 0.625, v * 0.8) + wp * 0.9, 160.0);
+    // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
+    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
+              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
+    return vec4(big, med, cov, noise3(vec3(u, v, 9.0), 256.0));
 }
 
 // Signed cloud field at p (above 0 is cloud), in fractions of the deck's thickness. count 0 leaves out
@@ -116,17 +136,10 @@ float field(vec3 p, float wind, float lod, int count) {
     lod *= FS;
     float u = dot(p.xy * FS, ALONG) + wind;             // pattern km along the wind
     float v = dot(p.xy * FS, vec2(-ALONG.y, ALONG.x));  // across it
-    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 64.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 64.0)) - 0.5;
-    // Heaps (4 by 3.3 km) carrying smaller lumps (1.6 by 1.25 km), each fading to its average where it
-    // is too small. Drawn out a little along the wind, toward the stock sky's streaks (64 and 160 per wrap).
-    float big = puffs(vec2(u * 0.25, v * 0.3) + wp * 0.5, 64.0);
-    float med = puffs(vec2(u * 0.625, v * 0.8) + wp * 0.9, 160.0);
-    float pf = mix(PUFF_MEAN, big, smoothstep(1.5, 3.0, 2.67 / lod)) * 0.7
-             + mix(PUFF_MEAN, med, smoothstep(1.5, 3.0, 1.0 / lod)) * 0.5;
-    // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
-    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
-              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
-    float top = pf * 0.7 + cov * 1.4 + COVER + clear * 0.35;
+    vec4 sh = shapeMap(p.xy, 0.0);
+    // Each puff fades to its average where it is too small.
+    vec2 pf = mix(vec2(PUFF_MEAN), sqrt(max(sh.xy, 0.0)), smoothstep(1.5, 3.0, vec2(2.67, 1.0) / lod));
+    float top = pf.x * 0.49 + pf.y * 0.35 + sh.z * 1.4 + COVER + clear * 0.35;
     // The detail stays within 0.577 of 0. Skip it where it cannot matter: clear of the cloud, where any value
     // below 0 will do, and where the deck's lid decides.
     float lid = (0.97 - h) * 2.0;
@@ -232,9 +245,7 @@ void main() {
                     // 2 km across, moving with the wind; 256 to the wrap; 4 km patches covered it in one
                     // flat wash). Skylight and orange fade into thick cloud,
                     // so the cloud keeps its shape rather than standing as a flat fill.
-                    float u = dot(p.xy * FS, ALONG) + wc;
-                    float v = dot(p.xy * FS, vec2(-ALONG.y, ALONG.x));
-                    float glowPatch = smoothstep(0.5, 0.8, noise3(vec3(u, v, 9.0), 256.0));
+                    float glowPatch = smoothstep(0.5, 0.8, shapeMap(p.xy, 0.0).w);
                     float thin = exp(-tau * 0.25);
                     vec3 lum = sunC * sunLight + amb * mix(0.6, 1.0, h) * mix(0.4, 1.0, thin)
                              + vec3(1.0, 0.45, 0.08) * 1.3 * glowPatch * away * thin * smoothstep(50.0, 30.0, el);

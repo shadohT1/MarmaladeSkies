@@ -689,6 +689,96 @@ static void checkSlowSky(char* camera) {
 	gSkyRate = 0;
 }
 
+// The shape map: a sky that names MARMALADE_SHAPES must read from it what its own function gives, in every strip of a
+// redraw, through a crossfade to another such sky, and without the view cache.
+static void checkShapeMap(char* camera) {
+	const std::string dir = "Release\\test_shapes";
+	CreateDirectoryA(dir.c_str(), NULL);
+	const int first = (int)gShaders.size();
+	for (int layers : { 1, 3 }) {
+		const std::string path = dir + "\\test_shapes" + (layers == 1 ? "1" : "2") + ".frag";
+		FILE* f = NULL;
+		require(fopen_s(&f, path.c_str(), "wb") == 0 && f, "could not write a shape map fixture");
+		fprintf(f, "#version 120\n%s\nvarying vec3 vRay; uniform float iTime, uAlpha;\n"
+			"#ifndef MARMALADE_SHAPES\n#define shapeMap shapes\n#endif\n"
+			"vec4 shapes(vec2 p, float layer) { return vec4(sin(p * 0.3 + iTime * %d.0 + layer), sin((p.x - p.y) * 0.2) * 3.0, 3.0 - layer); }\n"
+			"void main() {\n"
+			"    vec2 p = vRay.xy / max(abs(vRay.z), 0.05 * length(vRay));\n"
+			"    vec4 off = vec4(0.0);\n"
+			"    for (int i = 0; i < %d; i++) off = max(off, abs(shapeMap(p, float(i)) - shapes(p, float(i))));\n"
+			"    gl_FragColor = vec4(max(max(off.x, off.y), max(off.z, off.w)) < 0.003 ? 0.0 : 1.0, 1.0, 0.0, uAlpha);\n"
+			"}\n", layers == 1 ? "" : "// MarmaladeSkies shapes 3", layers, layers);
+		fclose(f);
+	}
+	scanShaderDir(dir.c_str(), "");
+	for (const char* n : { "\\test_shapes1.frag", "\\test_shapes2.frag" }) DeleteFileA((dir + n).c_str());
+	RemoveDirectoryA(dir.c_str());
+	require((int)gShaders.size() == first + 2, "the shape map fixtures did not load");
+	for (int i = first; i < first + 2; ++i)
+		require(gShaders[i].useViewCache && (gShaders[i].shapes.program != 0) == glfn.hasShapes, "a sky's shape map was not compiled");
+
+	GLuint target = 0, color = 0;
+	glGenTextures(1, &color);
+	glBindTexture(GL_TEXTURE_2D, color);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glfn.glGenFramebuffers(1, &target);
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, target);
+	glfn.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+	glViewport(0, 0, 256, 256);
+	glfn.glActiveTexture(GL_TEXTURE0 + SHAPES_UNIT);
+	glBindTexture(GL_TEXTURE_2D, 0x7778);
+	glfn.glActiveTexture(GL_TEXTURE0);
+
+	resetPrefsToDefaults();
+	std::vector<unsigned char> px(256 * 256 * 4);
+	auto frames = [&](int count, const char* what) { // the time runs on while a redraw is spread over them
+		for (int i = 0; i < count; ++i) {
+			gElapsed += 0.3;
+			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+			gLastTime.QuadPart -= (LONGLONG)(gFreq.QuadPart / 250);
+			renderMarmaladeSkies(camera);
+			glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+			requireNoGlError(what);
+			for (size_t p = 0; p < px.size(); p += 4) {
+				require(px[p + 1] >= 254, "a sky with a shape map does not cover the screen");
+				if (px[p]) fprintf(stderr, "GL smoke: %s, frame %d, pixel %d %d\n", what, i, (int)(p / 4 % 256), (int)(p / 1024));
+				require(px[p] == 0, "the shape map differs from the sky's own function");
+			}
+		}
+	};
+	gFadeSec = 0.0f;
+	switchToShader(first);
+	frames(30, "shape map, redraws spread over frames");
+	require(gPairFrame[gActivePair] > 1, "the shape map check saw no second redraw");
+	gFadeSec = 0.1f;
+	switchToShader(first + 1);
+	frames(12, "shape maps, crossfade");
+	require(gFadeT < 1.0f, "the shape map check ran past the crossfade");
+	gFadeSec = 0.0f;
+	switchToShader(0); // so the first sky comes back on the other one's map, which has more layers
+	renderMarmaladeSkies(camera);
+	switchToShader(first);
+	frames(3, "shape map, another sky's before it");
+	gSkyRate = 0;
+	frames(2, "shape map, no view cache");
+
+	GLint bound = 0;
+	glfn.glActiveTexture(GL_TEXTURE0 + SHAPES_UNIT);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glfn.glActiveTexture(GL_TEXTURE0);
+	require(bound == 0x7778, "the shape map's unit was not restored");
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glfn.glDeleteFramebuffers(1, &target);
+	glDeleteTextures(1, &color);
+	requireNoGlError("shape map");
+	resetPrefsToDefaults();
+	gFadeSec = 0.0f;
+	gSkyRate = 0;
+	printf("Shape maps match the skies' own functions.\n");
+}
+
 // The live horizon colour: follows a change smoothly, never measures its own fog, hides a beat, respects SetHaze and
 // carries on through a crossfade.
 static void checkLiveHaze(char* camera) {
@@ -922,6 +1012,7 @@ int main(int argc, char** argv) {
 
 	checkViewCache(camera);
 	checkSlowSky(camera);
+	checkShapeMap(camera);
 
 	if (argc > 1 || GetFileAttributesA("tests\\toy\\channels.txt") != INVALID_FILE_ATTRIBUTES)
 		checkToy(camera, argc > 1 ? argv[1] : NULL, argc > 2 && !strcmp(argv[2], "bake"));

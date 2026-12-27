@@ -242,6 +242,7 @@ struct GLFuncs {
 	bool hasFbo;
 	bool hasPbo;
 	bool hasNoise; // the shared noise texture can be made (see bakeNoise)
+	bool hasShapes; // the shape maps can be made (see useShapes)
 	bool hasTimer; // GPU timer queries
 };
 
@@ -319,6 +320,7 @@ static bool loadGLFuncs() {
 		glfn.glGetBufferSubData;
 
 	glfn.hasNoise = glfn.hasFbo && glfn.glTexImage3D && glfn.glCopyTexSubImage3D;
+	glfn.hasShapes = glfn.hasFbo;
 
 	// GL_TIME_ELAPSED came with OpenGL 3.3 or ARB_timer_query; without it the drivers leave a zero counter size.
 	GLint timerBits = 0;
@@ -479,6 +481,30 @@ static const char* VIEW_PROJECT_SHADER_SRC =
 "    gl_FragColor = vec4(texture2D(uTex, ndc * 0.5 + 0.5).rgb, uAlpha);\n"
 "}\n";
 
+// The shape map, for skies that name MARMALADE_SHAPES. Their function shapes(p, layer), p in km from the camera across
+// the cloud deck, is drawn into a texture once per redraw, and the march looks it up as shapeMap(p, layer) instead of
+// working it out at every step. A "shapes" tag asks for more than one layer. The map runs round the camera and outwards
+// by the log of the distance: about a screen pixel a texel at any distance, up to 511 km. It holds values from -4 to 4
+// in 16 bits: half floats are coarser near 1.
+static const char SHAPE_LOOKUP_SRC[] =
+"#define MARMALADE_SHAPES\n"
+"uniform sampler2D uShapes;\n"
+"vec4 shapeMap(vec2 p, float layer) {\n"
+"    float s = abs(p.x) + abs(p.y) + 1e-6, a = p.x / s;\n"
+"    float v = layer + max(log2(s * 2.0 + 1.0) * 0.1, 0.0005);\n" // half a row in from the layer below
+"    return texture2D(uShapes, vec2((p.y < 0.0 ? 3.0 + a : 1.0 - a) * 0.25, v / SHAPE_LAYERS)) * 8.0 - 4.0;\n"
+"}\n";
+static const char SHAPE_DRAW_HEAD_SRC[] =
+"#define main skyMain\n"
+"varying vec2 vUv;\n";
+static const char SHAPE_DRAW_MAIN_SRC[] =
+"\n#undef main\n"
+"void main() {\n"
+"    float a = vUv.x * 4.0, v = vUv.y * SHAPE_LAYERS, layer = floor(v);\n"
+"    float x = a < 2.0 ? 1.0 - a : a - 3.0, s = (exp2((v - layer) * 10.0) - 1.0) * 0.5;\n"
+"    gl_FragColor = shapes(vec2(x, a < 2.0 ? 1.0 - abs(x) : abs(x) - 1.0) * s, layer) * 0.125 + 0.5;\n"
+"}\n";
+
 // Built-in fallback shader used if plugins\MarmaladeSkies\ has no .frag files.
 static const char* FALLBACK_SKY_SRC =
 "#version 120\n"
@@ -516,7 +542,7 @@ struct ShaderProgram {
 	GLint locBassTime, locMidTime, locTrebleTime, locBeatTime;
 	GLint locHazeColor, locHorizonBlend, locAlpha, locProjection;
 	GLint locCamFwd, locCamRight, locCamUp;
-	GLint locNoise;
+	GLint locNoise, locShapes;
 };
 
 struct ToyPass : ShaderProgram {
@@ -527,6 +553,8 @@ struct ToyPass : ShaderProgram {
 };
 
 struct ShaderEntry : ShaderProgram {
+	ShaderProgram shapes; // draws this sky's shape map; program 0: it has none
+	int shapeLayers;
 	std::string name;
 	std::string path;
 	bool project2D;
@@ -659,6 +687,12 @@ static const GLuint TEX_ID_VIEW_BASE = 0x4D530040u;
 static const GLuint TEX_ID_NOISE = 0x4D530060u, TEX_ID_NOISE_SLICE = 0x4D530061u;
 static const int NOISE_UNIT = 2, NOISE_SIZE = 128;
 static bool gNoiseBaked = false;
+
+// Each pair's shape map (see SHAPE_LOOKUP_SRC). Unit 1 is free in the skies that use one: only feedback skies read it.
+static const GLuint TEX_ID_SHAPES_BASE = 0x4D530070u;
+static const int SHAPES_UNIT = 1, SHAPES_W = 2048, SHAPES_H = 1024; // the size of one layer
+static GLuint gShapesFbo[2] = { 0, 0 };
+static int gShapesLayers[2] = { 0, 0 }; // how many each pair's texture has room for
 
 // 4-slot 1024x1024 HDR FBO pool (2 ping-pong pairs) so both outgoing and incoming
 // feedback shaders stay live and animate smoothly during crossfades.
@@ -919,6 +953,7 @@ static void populateUniforms(ShaderProgram& e) {
 	e.locCamRight = glfn.glGetUniformLocation(p, "uCamRight");
 	e.locCamUp = glfn.glGetUniformLocation(p, "uCamUp");
 	e.locNoise = glfn.glGetUniformLocation(p, "uNoise");
+	e.locShapes = glfn.glGetUniformLocation(p, "uShapes");
 	e.usesFeedback = (e.locPrevFrame >= 0);
 
 	// Inspect actual GLSL type of iResolution instead of guessing from isShadertoy.
@@ -945,6 +980,7 @@ static void releaseToyTargets(int pair, bool deleteGL);
 
 static void deletePrograms(const ShaderEntry& s) {
 	if (s.program) glfn.glDeleteProgram(s.program);
+	if (s.shapes.program) glfn.glDeleteProgram(s.shapes.program);
 	for (const auto& pass : s.passes)
 		if (pass.program) glfn.glDeleteProgram(pass.program);
 }
@@ -1065,10 +1101,30 @@ static void scanShaderDir(const char* dir, const char* namePrefix) {
 		}
 
 		std::string label = std::string(namePrefix) + fn;
-		GLuint prog = linkProgram(vertSrc, src.c_str(), label.c_str());
-		if (!prog) continue;
-
 		ShaderEntry entry = {};
+		if (glfn.hasShapes && !isShadertoy && containsIdentifier(code, "MARMALADE_SHAPES")) {
+			static const char SHAPES_TAG[] = "MarmaladeSkies shapes ";
+			const size_t tag = src.find(SHAPES_TAG);
+			entry.shapeLayers = tag == std::string::npos ? 1 :
+				(std::max)(1, (std::min)(4, atoi(src.c_str() + tag + sizeof(SHAPES_TAG) - 1)));
+			const std::string layers = "#define SHAPE_LAYERS " + std::to_string(entry.shapeLayers) + ".0\n";
+			const size_t nl = src.find('\n', findVersionDirective(stripGlslComments(src)));
+			if (nl != std::string::npos) {
+				std::string map = src + SHAPE_DRAW_MAIN_SRC;
+				map.insert(nl + 1, layers + SHAPE_DRAW_HEAD_SRC + "#line 1\n");
+				entry.shapes.program = linkProgram(vertSrc, map.c_str(), label.c_str());
+				if (entry.shapes.program) {
+					populateUniforms(entry.shapes);
+					src.insert(nl + 1, layers + SHAPE_LOOKUP_SRC + "#line 1\n");
+				}
+			}
+		}
+		GLuint prog = linkProgram(vertSrc, src.c_str(), label.c_str());
+		if (!prog) {
+			deletePrograms(entry);
+			continue;
+		}
+
 		entry.name = label;
 		size_t dot = entry.name.rfind('.');
 		if (dot != std::string::npos) entry.name.resize(dot);
@@ -1393,6 +1449,8 @@ static bool ensureGLReady() {
 		gLiveHaze[0] = gLiveHaze[1] = LiveHaze();
 		gLiveHazeFbo = 0;
 		gNoiseBaked = false;
+		gShapesFbo[0] = gShapesFbo[1] = 0;
+		gShapesLayers[0] = gShapesLayers[1] = 0;
 		gAudioTex = 0;
 		gLastAudioUploadTime = -1.0;
 		gProjectProg = 0;
@@ -1577,6 +1635,41 @@ static void bindShaderUniforms(const ShaderProgram& sh, int frame, float dt, flo
 	if (sh.locCamRight >= 0) glfn.glUniform3f(sh.locCamRight, camRight[0], camRight[1], camRight[2]);
 	if (sh.locCamUp >= 0) glfn.glUniform3f(sh.locCamUp, camUp[0], camUp[1], camUp[2]);
 	if (sh.locNoise >= 0) glfn.glUniform1i(sh.locNoise, NOISE_UNIT);
+	if (sh.locShapes >= 0) glfn.glUniform1i(sh.locShapes, SHAPES_UNIT);
+}
+
+// Puts a sky's shape map on SHAPES_UNIT, first drawing it for the current gElapsed if asked to, and leaves unit 0
+// active. Drawing changes the framebuffer, viewport, program and blending: set those up for the sky itself afterwards.
+static void useShapes(const ShaderEntry& sh, int pair, bool draw) {
+	if (!sh.shapes.program) return;
+	glfn.glActiveTexture(GL_TEXTURE0 + SHAPES_UNIT);
+	glBindTexture(GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair);
+	glfn.glActiveTexture(GL_TEXTURE0);
+	if (!draw) return;
+	if (gShapesLayers[pair] != sh.shapeLayers) {
+		gShapesLayers[pair] = sh.shapeLayers;
+		glBindTexture(GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16, SHAPES_W, SHAPES_H * sh.shapeLayers, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+		if (!gShapesFbo[pair]) glfn.glGenFramebuffers(1, &gShapesFbo[pair]);
+		glfn.glBindFramebuffer(GL_FRAMEBUFFER, gShapesFbo[pair]);
+		glfn.glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, TEX_ID_SHAPES_BASE + (GLuint)pair, 0);
+		if (glfn.glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+			glfn.hasShapes = false; // the skies work their shapes out at every step instead, once reloaded
+			gReloadPending = true;
+			return;
+		}
+	}
+	static const float none[3] = { 0.0f, 0.0f, 0.0f };
+	glfn.glBindFramebuffer(GL_FRAMEBUFFER, gShapesFbo[pair]);
+	glViewport(0, 0, SHAPES_W, SHAPES_H * sh.shapeLayers);
+	glDisable(GL_BLEND);
+	glfn.glUseProgram(sh.shapes.program);
+	bindShaderUniforms(sh.shapes, 0, 0.0f, 1.0f, 1.0f, 1.0f, none, none, none, none);
+	drawFullscreenQuad();
 }
 
 // Fills the noise texture once per context. The GPU draws it, so every value rounds exactly like the hash in the
@@ -1856,6 +1949,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		}
 		strips = restart ? VIEW_STRIPS : stripsNow(v, frameDt, slow ? (v.heldFor > 0.05f ? rate : 2.0f * fullRate) : (float)gSkyRate);
 		strips = (std::min)(strips, VIEW_STRIPS - v.strip);
+		useShapes(sh, pair, advanced); // drawn with the first strip, for all of them
 		glfn.glBindFramebuffer(GL_FRAMEBUFFER, v.fbo[1 - v.front]);
 		glViewport(0, 0, v.width, v.height);
 		glDisable(GL_BLEND);
@@ -1988,6 +2082,11 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 		forceBlend, camFwd, camRight, camUp, haze, advanced)) {
 		// drawn
 	} else {
+		if (sh.shapes.program) {
+			useShapes(sh, fboPair, true);
+			glfn.glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+			glViewport(vp[0], vp[1], vp[2], vp[3]);
+		}
 		glfn.glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, gAudioTex);
 		setBlendState(alphaVal, forceBlend);
@@ -2073,6 +2172,7 @@ static void measureLiveHaze(int pair, float dt, GLint prevFbo) {
 	}
 	if (ready) {
 		glDisable(GL_BLEND);
+		useShapes(sh, pair, false);
 		glBindTexture(GL_TEXTURE_2D, gAudioTex);
 		glfn.glUseProgram(sh.program);
 		// Without its fog, and with the fixed tag as uHazeColor, the sky cannot see the colour measured from it.
