@@ -1938,7 +1938,9 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 	// as the clouds need at this Speed. Redraw early, and quickly, when the camera is about to leave the picture, zooms,
 	// or has just stopped (a picture drawn for the exact view is sharpest), but never more than 60 times a second:
 	// redrawing every frame of a fast turn would saturate the GPU. Uncovered edges repeat until then.
-	const float rate = (std::min)((float)gSkyRate, sh.viewRate > 0 ? (std::max)(4.0f, sh.viewRate * gSpeed) : 1e6f);
+	// While it moves, 10 a second is the least: a picture that must last longer has to be wider, and so blurrier.
+	const float least = v.heldFor < 0.03f ? 10.0f : 4.0f;
+	const float rate = (std::min)((float)gSkyRate, sh.viewRate > 0 ? (std::max)(least, sh.viewRate * gSpeed) : 1e6f);
 	auto showSec = [&](bool urgent, float fine) { // from the start of a redraw until it is on screen
 		int most;
 		const int frames = redrawFrames(v, frameDt, rate, urgent, v.stripSec * fine, most);

@@ -622,9 +622,15 @@ static void checkSlowSky(char* camera) {
 	const int turning = redraws(dt, 120.0f);
 	gShaders[slow].viewRate = 0;
 	const int untagged = redraws(dt, 0.0f);
+	gShaders[slow].viewRate = 10;
+	const int stillest = redraws(dt, 0.0f), creeping = redraws(dt, 20.0f);
+	const float creepingWide = v.shown.scale[0];
 	gShaders[slow].viewRate = 40;
-	printf("Slow sky at Speed 0.25: %d redraws a second still, %d turning; without the tag %d.\n", still, turning, untagged);
+	printf("Slow sky at Speed 0.25: %d redraws a second still, %d turning; without the tag %d; tagged 10: %d still, %d turning slowly, %.2f as wide.\n",
+		still, turning, untagged, stillest, creeping, creepingWide);
 	require(still >= 8 && still <= 11, "a still view of slow clouds redraws at the wrong rate");
+	require(stillest >= 3 && stillest <= 5, "a still view of the slowest clouds redraws at the wrong rate");
+	require(creeping >= 8 && creepingWide < 1.16f, "a slow turn makes the slowest skies blurry");
 	require(turning > still && turning <= 41, "turning redraws slow clouds more often than the tag allows");
 	require(untagged >= 50, "a sky without the tag lost its update rate");
 

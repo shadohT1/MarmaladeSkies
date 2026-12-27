@@ -1,7 +1,7 @@
 #version 120
 // stock_greysky.frag
 // MarmaladeSkies haze 171 187 206  (the clear horizon's colour: the world's fog fades into it, not the map's)
-// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies rate 25  (slow clouds: 25 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies shapes 2  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light -0.750 0.433 0.500  158 152 142  56 64 79  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.

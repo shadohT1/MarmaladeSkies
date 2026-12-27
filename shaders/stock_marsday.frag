@@ -1,7 +1,7 @@
 #version 120
 // stock_marsday.frag
 // MarmaladeSkies haze 209 174 108  (the clear horizon's colour: the world's fog fades into it, not the map's)
-// MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies rate 20  (slow clouds: 20 redraws a second look smooth at Speed 1, fewer at lower speeds)
 // MarmaladeSkies shapes 2  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light -0.612 0.354 0.707  190 156 118  68 62 46  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
