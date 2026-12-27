@@ -2,6 +2,7 @@
 // stock_deserttansky.frag
 // MarmaladeSkies haze 207 190 167  (the clear horizon's colour: the world's fog fades into it, not the map's)
 // MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 2  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light 0.229 0.906 0.358  192 165 127  74 65 53  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' deserttansky (desertWorld, 6 maps): a dusty desert sky with no blue, grey-brown
@@ -63,13 +64,14 @@ float noise128(vec3 x) { return noise3(x, 128.0); }
 // finer), so no two layers share a grid and nothing looks blocky. Whole numbers keep the loop: the wind's
 // wrap of (PER, -PER) becomes a whole number of periods in every layer. Layers smaller than about twice
 // lod (km) fade out smoothly; the weights only ever fall, so stopping early never changes the result.
-float layers(vec3 q, float lod, int count) {
+// broad() below has the two broadest layers; these are the four after them, so the first is turned twice.
+float finer(vec3 q, float lod) {
+    q = vec3(3.0 * q.x - 4.0 * q.y, 4.0 * q.x + 3.0 * q.y, q.z * 5.0) + vec3(20.0, 110.0, 17.15117);
     float v = 0.0;
-    float amp = 0.5;
-    float cell = 1.0 / FREQ;
-    for (int k = 0; k < 6; k++) {
-        if (k >= count) break;
-        float w = (k < 2) ? 1.0 : smoothstep(1.5, 3.0, cell / lod);
+    float amp = 0.18;
+    float cell = 0.2 / FREQ;
+    for (int k = 0; k < 4; k++) {
+        float w = smoothstep(1.5, 3.0, cell / lod);
         if (w <= 0.0) break;
         v += amp * w * (noise128(q) - 0.5);
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
@@ -80,8 +82,32 @@ float layers(vec3 q, float lod, int count) {
 }
 
 // How much of the sky the cloud covers at p: billows in loose groups with dusty lanes between them.
-float coverAt(vec3 p) {
-    return 0.52 + (noise3(vec3(p.xy * 0.08, 3.0), 64.0) - 0.5) * 0.3;
+float coverAt(vec2 p) {
+    return 0.52 + (noise3(vec3(p * 0.08, 3.0), 64.0) - 0.5) * 0.3;
+}
+
+// The two broadest layers of noise are smooth blends between horizontal planes of their lattices, and the deck spans only
+// three planes of each: heights 0 to 2 and 7 to 9. What lies on a plane does not depend on the height, so the plugin draws
+// the planes, with the cover added to the first three, once per redraw into a map that shapeMap() reads.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    float wind = mod(iTime * 0.0025, PER);
+    vec2 q = p * FREQ + vec2(wind, -wind);
+    vec2 q2 = vec2(2.0 * q.x - q.y, q.x + 2.0 * q.y) + vec2(17.0, 31.0);
+    if (layer > 0.5) return vec4(noise128(vec3(q2, 8.0)), noise128(vec3(q2, 9.0)), 0.5, 0.5) * 0.3 - 0.15;
+    return vec4(vec3(noise128(vec3(q, 0.0)), noise128(vec3(q, 1.0)), noise128(vec3(q, 2.0))) * 0.5 - 0.25 + coverAt(p),
+                noise128(vec3(q2, 7.0)) * 0.3 - 0.15);
+}
+
+// The cover and the two broadest layers at p.
+float broad(vec3 p) {
+    vec4 a = shapeMap(p.xy, 0.0), b = shapeMap(p.xy, 1.0);
+    vec2 z = vec2(p.z * FREQ - 1.0, p.z * FREQ * 2.23607 + 5.3 - 8.0);  // above the middle planes
+    vec2 f = fract(z);
+    f = f * f * (3.0 - 2.0 * f);
+    return (z.x < 0.0 ? mix(a.x, a.y, f.x) : mix(a.y, a.z, f.x)) + (z.y < 0.0 ? mix(a.w, b.x, f.y) : mix(b.x, b.y, f.y));
 }
 
 // Signed cloud field at p: above 0 is cloud. count 2 gives the large shapes only.
@@ -90,7 +116,10 @@ float field(vec3 p, vec3 wind, float lod, int count) {
     // Fairly flat bases and rounded, heaped tops. At h = 0 and 1 the field is below 0 whatever the noise,
     // so density reaches the layer's limits at zero: no hard surface for the steps to slice.
     float prof = smoothstep(0.0, 0.2, h) * (1.0 - smoothstep(0.35, 1.0, h));
-    return layers(p * FREQ + wind, lod, count) + coverAt(p) - 0.5 - (1.0 - prof) * 0.8;
+    float v = broad(p) - 0.5 - (1.0 - prof) * 0.8;
+    // The finer layers add at most 0.196. Skip them clear of the cloud, where any value below 0 will do.
+    if (count > 2 && v > -0.196) v += finer(p * FREQ + wind, lod);
+    return v;
 }
 
 float density(vec3 p, vec3 wind, float lod, int count) {

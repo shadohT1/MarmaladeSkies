@@ -2,6 +2,7 @@
 // stock_icenitesky.frag
 // MarmaladeSkies haze 13 31 44  (the clear horizon's colour: the world's fog fades into it, not the map's)
 // MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 1  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light 0.000 0.000 1.000  58 104 92  24 38 48  (aurora dir, light RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' icenitesky (Acrophobia, Northern Lights, Dark Aurora, Night Slide): a
@@ -46,6 +47,22 @@ float noise2(vec2 x, float seed) {
     float c = hash3(vec3(mod(i + vec2(0.0, 1.0), PER), seed));
     float d = hash3(vec3(mod(i + vec2(1.0, 1.0), PER), seed));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// How far the three curtains bend, x km east: the same at every height, so the plugin draws it once per redraw into a map
+// that shapeMap() reads. The map is a plane, and the bends depend on x alone, so it is shared out in six sectors: each
+// curtain's eastern half and then its western, with x running outwards.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    float s = abs(p.x) + abs(p.y);
+    float a = (p.y < 0.0 ? 3.0 + p.x / s : 1.0 - p.x / s) * 1.5;   // 0 to 6 round the map
+    float seed = floor(a * 0.5) * 7.0 + 1.0;
+    float x = s * (mod(a, 2.0) < 1.0 ? 4.0 : -4.0);
+    float tau = mod(iTime * 0.02, 2.0 * PER);
+    return vec4(noise2(vec2(x / 350.0, tau), seed), noise2(vec2(x / 90.0, tau * 2.0), seed + 1.0),
+                noise2(vec2(x / 25.0, tau * 4.0), seed + 6.0), 0.5) * 8.0 - 4.0;
 }
 
 // Stars, fixed to the sky. The sky is split into cube faces of N x N cells; 4% of the cells hold a
@@ -118,11 +135,14 @@ void main() {
                 // fine for the pixel or for the samples to follow (bends finer than the slice spacing
                 // drew ribs; they were gone at 160 slices).
                 float lodS = max(lodA, sp * 1.5);
-                float yc = y0 + (noise2(vec2(q.x / 350.0, tau), seed) - 0.5) * 220.0
-                              + (noise2(vec2(q.x / 90.0, tau * 2.0), seed + 1.0) - 0.5) * 70.0
-                                * smoothstep(1.5, 3.0, 90.0 / lodS)
-                              + (noise2(vec2(q.x / 25.0, tau * 4.0), seed + 6.0) - 0.5) * 18.0
-                                * smoothstep(1.5, 3.0, 25.0 / lodS);
+                // Read down the middle of this half curtain's sector of the map.
+                float a = (fk * 2.0 + (q.x < 0.0 ? 1.5 : 0.5)) / 1.5;
+                vec2 dir = vec2(a < 2.0 ? 1.0 - a : a - 3.0, 0.0);
+                dir.y = a < 2.0 ? 1.0 - abs(dir.x) : abs(dir.x) - 1.0;
+                vec4 bend = shapeMap(dir * abs(q.x) * 0.25, 0.0) * 0.125;
+                float yc = y0 + bend.x * 220.0
+                              + bend.y * 70.0 * smoothstep(1.5, 3.0, 90.0 / lodS)
+                              + bend.z * 18.0 * smoothstep(1.5, 3.0, 25.0 / lodS);
                 float dist = (q.y - yc) / 3.0;  // offset in sheet thicknesses
                 float pd = (k == 0) ? prevD.x : ((k == 1) ? prevD.y : prevD.z);
                 if (k == 0) prevD.x = dist; else if (k == 1) prevD.y = dist; else prevD.z = dist;

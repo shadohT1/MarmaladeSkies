@@ -2,6 +2,7 @@
 // stock_marsday.frag
 // MarmaladeSkies haze 209 174 108  (the clear horizon's colour: the world's fog fades into it, not the map's)
 // MarmaladeSkies rate 40  (slow clouds: 40 redraws a second look smooth at Speed 1, fewer at lower speeds)
+// MarmaladeSkies shapes 2  (layers of shapes() below, which the plugin draws into a map once per redraw)
 // MarmaladeSkies light -0.612 0.354 0.707  190 156 118  68 62 46  (sun dir, sun RGB, ambient RGB for world lighting)
 // Drawn at full resolution: at half, the fine cloud detail shimmered whenever the view moved.
 // HD sky inspired by Tribes' marsday (Criss Cross): a dusty Mars day. A salmon-pink sky overhead fades
@@ -93,24 +94,24 @@ float layers(vec3 q, float lod, int count, float cell0) {
 
 // Cauliflower detail: like layers(), but each layer is folded (|2n - 1|), so it makes rounded bulges with
 // sharp creases between them, the way a heap's edge and underside are built of smaller heaps. Plain
-// smooth noise left the heaps looking like inflated pillows. Range per layer -0.5..0.5, as layers().
-float billows(vec3 q, float lod, int count, float cell0) {
+// smooth noise left the heaps looking like inflated pillows. Range per layer -0.5..0.5, as layers(). The
+// broadest layer, with cells of `cell` km, is missing here: field() reads it from the shape map.
+float finer(vec3 q, float lod, float cell) {
     float v = 0.0;
     float amp = 0.5;
-    float cell = cell0;
-    for (int k = 0; k < 5; k++) {
-        if (k >= count) break;
-        float w = smoothstep(1.5, 3.0, cell / lod);
-        if (w <= 0.0) break;
-        v += amp * w * (abs(noise128(q) * 2.0 - 1.0) - 0.5);
+    for (int k = 0; k < 4; k++) {
         q = vec3(2.0 * q.x - q.y, q.x + 2.0 * q.y, q.z * 2.23607) + vec3(17.0, 31.0, 5.3);
         amp *= 0.6;
         cell *= 0.44721;
+        float w = smoothstep(1.5, 3.0, cell / lod);
+        if (w <= 0.0) break;
+        v += amp * w * (abs(noise128(q) * 2.0 - 1.0) - 0.5);
     }
     return v;
 }
 
-// Puffs: one rounded bump per cell, its centre jittered. 1 at a puff's centre, 0 between puffs.
+// Puffs: one rounded bump per cell, its centre jittered. Its height is sqrt(max(puffs, 0)): 1 at a puff's
+// centre, 0 at its rim and between puffs.
 // Continuous everywhere (nearest of the 3x3 cells around). The lattice repeats every `cells` along the
 // wind: WRAP_KM times the cells per km, so it wraps with the wind.
 float puffs(vec2 c, float cells) {
@@ -122,50 +123,82 @@ float puffs(vec2 c, float cells) {
             vec2 n = i + vec2(float(x), float(y));
             vec2 m = mod(n, cells);
             vec2 j = vec2(hash3(vec3(m, 7.0)), hash3(vec3(m, 13.0))) - 0.5;
-            best = min(best, length(n + 0.5 + j * 0.75 - c));
+            vec2 q = n + 0.5 + j * 0.75 - c;
+            best = min(best, dot(q, q));
         }
     }
     // A hemisphere: steep at its rim, so a heap's edge stays crisp even close overhead.
-    float r = best / 0.6;
-    return sqrt(max(1.0 - r * r, 0.0));
+    return 1.0 - best / 0.36;
+}
+
+// The most the finer lumps can add anywhere in the column over q (in cells of the broadest lumps, from z0 to z1): between
+// two planes of a layer's lattice its noise only rises or falls, so its extremes lie on the planes or at the deck's faces.
+// That is for the first of them; the rest add at most 0.1764.
+float mostFiner(vec2 q, float z0, float z1) {
+    float b = 0.5;
+    q = vec2(2.0 * q.x - q.y, q.x + 2.0 * q.y) + vec2(17.0, 31.0);
+    z0 = z0 * 2.23607 + 5.3;
+    z1 = z1 * 2.23607 + 5.3;
+    for (float z = floor(z0); z < z1 + 1.0; z++) b = max(b, abs(noise128(vec3(q, clamp(z, z0, z1))) * 2.0 - 1.0));
+    return (b - 0.5) * 0.3 + 0.1764;
+}
+
+// The deck's big shapes at p, km from the camera: heaps, lumps, cover and the most the finer lumps add. Layer 1 holds the
+// broadest lumps' noise at the four heights where it bends; between those it blends smoothly. None of it depends on the
+// height, so the plugin draws it once per redraw into a map that shapeMap() reads.
+#ifndef MARMALADE_SHAPES
+#define shapeMap shapes
+#endif
+vec4 shapes(vec2 p, float layer) {
+    float u = dot(p, ALONG) + mod(iTime * 0.006, WRAP_KM);  // km along the wind
+    float v = dot(p, vec2(-ALONG.y, ALONG.x));              // km across it
+    if (layer > 0.5) {
+        vec2 q = vec2(u, v) * 2.0;
+        return vec4(noise128(vec3(q, 3.0)), noise128(vec3(q, 4.0)), noise128(vec3(q, 5.0)), noise128(vec3(q, 6.0))) * 8.0 - 4.0;
+    }
+    // A warp so the heaps bend and merge instead of sitting on a mesh (0.5 per km: 128 cells per wrap).
+    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 64.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 64.0)) - 0.5;
+    // Heaps (2.7 km) carrying smaller lumps (1 km).
+    float big = puffs(vec2(u * 0.375, v * 0.3) + wp * 0.5, 96.0);
+    float med = puffs(vec2(u * 1.0, v * 0.8) + wp * 0.9, 256.0);
+    // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
+    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
+              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
+    // Seen from the camera: heavier toward the south-west, and no cloud overhead or at the far horizon
+    // (by the elevation of the deck's base above this column). Both change only over tens of degrees.
+    float r = max(length(p), 1e-3);
+    float eb = degrees(atan(BASE_KM, r));
+    float sw = dot(p / r, HEAVY);
+    cov += 0.3 * sw + 0.12;
+    cov -= (1.0 - smoothstep(1.5, 5.0, eb) * (1.0 - smoothstep(30.0, 46.0, eb))) * 1.2;
+    return vec4(big, med, cov * 1.4 + 0.12, mostFiner(vec2(u, v) * 2.0, BASE_KM * 2.0, (BASE_KM + THICK_KM) * 2.0));
 }
 
 // Signed cloud field at p (above 0 is cloud), in fractions of the deck's thickness. count 0 leaves out
 // the fine detail (it adds at most about 0.85).
 float field(vec3 p, float wind, float lod, int count) {
     float h = (p.z - BASE_KM) / THICK_KM;
-    float u = dot(p.xy, ALONG) + wind;             // km along the wind
-    float v = dot(p.xy, vec2(-ALONG.y, ALONG.x));  // km across it
-    // A warp so the heaps bend and merge instead of sitting on a mesh (0.5 per km: 128 cells per wrap).
-    vec2 wp = vec2(noise3(vec3(u * 0.5, v * 0.5, 1.0), 64.0), noise3(vec3(u * 0.5, v * 0.5, 2.0), 64.0)) - 0.5;
-    // Heaps (2.7 km) carrying smaller lumps (1 km). Each fades to its average where it is too small for the
-    // pixel: far off the deck closes into banks.
-    float big = puffs(vec2(u * 0.375, v * 0.3) + wp * 0.5, 96.0);
-    float med = puffs(vec2(u * 1.0, v * 0.8) + wp * 0.9, 256.0);
-    float pf = mix(PUFF_MEAN, big, smoothstep(1.5, 3.0, 2.67 / lod)) * 0.7
-             + mix(PUFF_MEAN, med, smoothstep(1.5, 3.0, 1.0 / lod)) * 0.5;
-    // Where the deck is thick, broken or open: broad patches (16 km) and smaller ones (4 km).
-    float cov = noise3(vec3(u * 0.0625, v * 0.0625, 3.0), 16.0) - 0.5
-              + (noise3(vec3(u * 0.25, v * 0.25, 7.0), 64.0) - 0.5) * 0.5;
-    // Seen from the camera: heavier toward the south-west, and no cloud overhead or at the far horizon
-    // (by the elevation of the deck's base above this column). Both change only over tens of degrees.
-    float r = max(length(p.xy), 1e-3);
-    float eb = degrees(atan(BASE_KM, r));
-    float sw = dot(p.xy / r, HEAVY);
-    cov += 0.3 * sw + 0.12;
-    cov -= (1.0 - smoothstep(1.5, 5.0, eb) * (1.0 - smoothstep(30.0, 46.0, eb))) * 1.2;
+    vec4 sh = shapeMap(p.xy, 0.0);
+    // Each puff fades to its average where it is too small for the pixel: far off the deck closes into banks.
+    vec2 pf = mix(vec2(PUFF_MEAN), sqrt(max(sh.xy, 0.0)), smoothstep(1.5, 3.0, vec2(2.67, 1.0) / lod));
     // How high this column's cloud reaches: a dome over each heap, so tops are rounded and bases flat.
-    float top = pf * 0.7 + cov * 1.4 + 0.12;
-    // The detail stays within 0.577 of 0. Skip it where it cannot matter: clear of the cloud, where any value
-    // below 0 will do, and where the deck's lid decides.
+    float top = pf.x * 0.49 + pf.y * 0.35 + sh.z;
     float lid = (0.97 - h) * 2.0;
-    if (count > 0) {
-        if (top + 0.490 < h) return -1.0;
-        if (min(top - 0.490 - h, (h - 0.424) * 2.0) > lid) return lid;
-    }
     // Cauliflower lumps on the edges and undersides (2 per km: 512 per wrap, four periods). Strong enough
     // to shape the outline, so the heaps break up instead of reading as smooth domes.
-    float detail = billows(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, count, 0.5);
+    float detail = 0.0;
+    if (count > 0) {
+        vec4 n = shapeMap(p.xy, 1.0);
+        vec3 s = smoothstep(vec3(3.0, 4.0, 5.0), vec3(4.0, 5.0, 6.0), vec3(p.z * 2.0));
+        detail = 0.5 * smoothstep(1.5, 3.0, 0.5 / lod) * (abs(mix(mix(mix(n.x, n.y, s.x), n.z, s.y), n.w, s.z)) * 0.25 - 0.5);
+        // The finer ones stay within 0.327 of 0, and add at most sh.w here. Skip them where they cannot matter: clear of
+        // the cloud, where any value below 0 will do, and where the deck's lid decides.
+        if (min(top + (detail + sh.w) * 0.85 - h, h - 0.25 + (detail + sh.w) * 0.3) < 0.0) return -1.0;
+        if (min(top + (detail - 0.327) * 0.85 - h, (h - 0.25 + (detail - 0.327) * 0.3) * 2.0) > lid) return lid;
+        float u = dot(p.xy, ALONG) + wind;             // km along the wind
+        float v = dot(p.xy, vec2(-ALONG.y, ALONG.x));  // km across it
+        detail += finer(vec3(u * 2.0, v * 2.0, p.z * 2.0), lod, 0.5);
+    }
     top += detail * 0.85;
     // The base is lumpy too (a flat base seen from below is a featureless plane): between 0.08 and 0.42
     // of the thickness, never at 0, so the field stays below 0 at the deck's bottom.
