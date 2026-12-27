@@ -1818,7 +1818,8 @@ static void viewReach(const ViewBasis& v, const float F[3], const float R[3], co
 static bool updateDue(int pair, int frame, float& dt, bool force = false, float rate = (float)gSkyRate) {
 	double& accum = gPairAccumDt[pair];
 	accum += (double)dt;
-	if (!force && frame > 0 && rate > 0.0f && accum < 1.0 / (double)rate) return false;
+	// A tenth of a frame too early is close enough: at 60 FPS half the frames are, and the sky would stand still for each.
+	if (!force && frame > 0 && rate > 0.0f && accum + 0.1 * (double)dt < 1.0 / (double)rate) return false;
 	dt = (float)(accum > 0.1 ? 0.1 : accum);
 	accum = 0.0;
 	return true;

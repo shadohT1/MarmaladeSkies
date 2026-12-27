@@ -63,6 +63,19 @@ static void renderAfter(char* camera, double sec) {
 	renderMarmaladeSkies(camera);
 }
 
+// At 60 or 120 FPS half the frames come a hair early. That must not hold a sky still for a frame at random.
+static void checkEvenPace() {
+	const struct { float fps; int every; } screens[] = { { 60.0f, 1 }, { 120.0f, 2 }, { 75.0f, 2 } }; // 75: still never more than 60 a second
+	for (const auto& s : screens) {
+		gPairAccumDt[0] = 0.0;
+		for (int frame = 1; frame <= 120; ++frame) {
+			float dt = 1.0f / s.fps + (float)(frame % 3 - 1) * 0.0005f;
+			require(updateDue(0, frame, dt, false, 60.0f) == (frame % s.every == 0), "a sky moves unevenly at 60, 75 or 120 FPS");
+		}
+	}
+	gPairAccumDt[0] = 0.0;
+}
+
 static void addFixtureShader(const char* name, const char* fragment) {
 	ShaderEntry shader = {};
 	shader.name = name;
@@ -1084,6 +1097,7 @@ int main(int argc, char** argv) {
 		!parseFiniteFloat("1e45", parsed) && !parseFiniteFloat("3xxx", parsed) &&
 		parseFiniteFloat(" 0.75 ", parsed) && parsed == 0.75f, "console numeric guard");
 	for (int i = -1; i <= 3; ++i) require(!validGLProc((PROC)i), "WGL invalid sentinel");
+	checkEvenPace();
 	void** slot = (void**)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 	require(slot != NULL, "test slot allocation");
 	*slot = (void*)1;
