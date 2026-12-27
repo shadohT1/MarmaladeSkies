@@ -536,6 +536,7 @@ struct ShaderProgram {
 	bool usesFeedback;
 	bool isShadertoy;
 	bool resIsVec3;   // true if iResolution was declared as vec3
+	bool music;       // reads the music: its levels, its clocks or the audio texture
 	// Cached uniform locations
 	GLint locTime, locTimeDelta, locFrame, locRes, locMouse, locDate, locSampleRate, locChanRes;
 	GLint locAudio, locPrevFrame;
@@ -766,7 +767,10 @@ static const double LIVE_HAZE_INTERVAL = 0.05; // seconds between measurements
 static const int LIVE_HAZE_W = 128, LIVE_HAZE_H = 4, LIVE_HAZE_FACES = 8;
 static const GLuint TEX_ID_LIVE_HAZE = 0x4D530050u;
 static GLuint gLiveHazeFbo = 0;
+static bool gListening = false;             // a sky on screen reads the music (see listen, hearMusic)
+static double gMusicDt = 0.0;               // seconds gSnap is behind
 static double gLastAudioUploadTime = -1.0;
+static bool gCovered = false;               // the last frame's sky filled the screen, whatever its shader left out
 
 static LARGE_INTEGER gFreq, gLastTime;
 static bool gTimerInit = false;
@@ -957,6 +961,10 @@ static void populateUniforms(ShaderProgram& e) {
 	e.locNoise = glfn.glGetUniformLocation(p, "uNoise");
 	e.locShapes = glfn.glGetUniformLocation(p, "uShapes");
 	e.usesFeedback = (e.locPrevFrame >= 0);
+	// iChannel0 is not always the audio texture, so the callers add that themselves.
+	for (GLint loc : { e.locSampleRate, e.locBass, e.locMid, e.locTreble, e.locEnergy, e.locBeat,
+		e.locBassTime, e.locMidTime, e.locTrebleTime, e.locBeatTime })
+		if (loc >= 0) e.music = true;
 
 	// Inspect actual GLSL type of iResolution instead of guessing from isShadertoy.
 	e.resIsVec3 = e.isShadertoy;
@@ -1136,6 +1144,7 @@ static void scanShaderDir(const char* dir, const char* namePrefix) {
 		entry.project2D = false;
 		entry.resIsVec3 = false;
 		populateUniforms(entry);
+		if (entry.locAudio >= 0 || entry.shapes.music) entry.music = true;
 
 		// Skip feedback shaders cleanly if FBOs or projection shader are unavailable,
 		// instead of silently feeding gAudioTex as uPrevFrame.
@@ -1532,7 +1541,6 @@ static bool ensureGLReady() {
 		initFeedbackFbos();
 		loadAllShaders(!gEverLoaded || gReloadPending);
 		gReloadPending = false;
-		if (gEnabled) gAudio.start(gExcludeGameAudio);
 		gGlReady = true;
 	}
 
@@ -1587,6 +1595,32 @@ static void setBlendState(float alphaVal, bool forceAlphaBlend) {
 	} else {
 		glDisable(GL_BLEND);
 	}
+}
+
+// Captures the music only while a sky on screen reads it.
+static void listen(bool want) {
+	if (want == gListening) return;
+	gListening = want;
+	gMusicDt = 0.0;
+	if (want) gAudio.start(gExcludeGameAudio);
+	else gAudio.stop();
+}
+
+// Brings gSnap and gAudioTex up to date for a sky about to draw with them, and leaves unit 0 active. Working out the
+// spectrum costs more than the rest of a frame does, so frames that only show an earlier picture go without.
+static void hearMusic(const ShaderEntry& sh) {
+	if (!sh.music) return;
+	do {
+		gAudio.updateSnapshot(gMusicDt, gGain, gSpeed, gSnap);
+		gMusicDt -= 0.1; // the most one call moves on by
+	} while (gMusicDt > 0.0);
+	gMusicDt = 0.0;
+	glfn.glActiveTexture(GL_TEXTURE0);
+	// At most ~125 uploads a second: the spectrum itself changes ~93 times.
+	if (gLastAudioUploadTime >= 0.0 && gWallClockSec - gLastAudioUploadTime < 0.008) return;
+	glBindTexture(GL_TEXTURE_2D, gAudioTex);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, gSnap.tex);
+	gLastAudioUploadTime = gWallClockSec;
 }
 
 static void bindShaderUniforms(const ShaderProgram& sh, int frame, float dt, float resW, float resH,
@@ -1751,6 +1785,7 @@ static void drawProjectedTexture(GLuint texId, bool useHdrTonemap, float alphaVa
 	if (gProjLocRight >= 0) glfn.glUniform3f(gProjLocRight, camRight[0], camRight[1], camRight[2]);
 	if (gProjLocUp >= 0) glfn.glUniform3f(gProjLocUp, camUp[0], camUp[1], camUp[2]);
 	drawFullscreenQuad();
+	gCovered = true;
 }
 
 #include "multipass.h"
@@ -1967,14 +2002,17 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 		}
 		invertBasis(v.fwd, v.right, v.up, n);
 		// Every strip uses the time, audio and haze of the redraw's start, so strips meet without seams.
+		hearMusic(sh);
 		v.elapsed = gElapsed;
 		v.snap = gSnap;
 		memcpy(v.haze, haze, sizeof(v.haze));
 		v.dt = dt;
 		v.frame = gPairFrame[pair];
-		glfn.glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, v.audioTex);
-		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, v.snap.tex);
+		if (sh.locAudio >= 0) {
+			glfn.glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, v.audioTex);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, v.snap.tex);
+		}
 		v.drawing = true;
 		v.strip = sh.shapes.program ? -sh.shapeLayers : 0;
 		v.owed = (float)-v.strip;
@@ -2053,6 +2091,7 @@ static bool renderCachedView(const ShaderEntry& sh, int pair, float dt, const GL
 	for (int i = 0; i < 3; ++i) // the live camera, seen from the picture's
 		if (loc[i] >= 0) glfn.glUniform3f(loc[i], dot3(cam[i], b.invX), dot3(cam[i], b.invY), dot3(cam[i], b.invZ));
 	drawFullscreenQuad();
+	gCovered = true;
 	return true;
 }
 
@@ -2063,6 +2102,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 	bool advanced = true;
 
 	if (!sh.passes.empty()) {
+		hearMusic(sh);
 		if (!renderToy(sh, fboPair, frame, dt, vp, prevFbo, alphaVal, forceBlend,
 			camFwd, camRight, camUp, haze)) return;
 	} else if (sh.usesFeedback && gFboReady && gProjectProg) {
@@ -2070,6 +2110,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 		int& pong = gPairPong[fboPair];
 		advanced = updateDue(fboPair, frame, dt);
 		if (advanced) {
+			hearMusic(sh);
 			// Pass 1: update HDR ping-pong FBO on this shader's dedicated pair
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, gFbo[pong]);
 			glViewport(0, 0, FBO_SIZE, FBO_SIZE);
@@ -2099,6 +2140,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 		int slot = gPairPong[fboPair];
 		advanced = updateDue(fboPair, frame, dt);
 		if (advanced) {
+			hearMusic(sh);
 			// Pass 1: render 2D Shadertoy into FBO
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, gFbo[slot]);
 			glViewport(0, 0, FBO_SIZE, FBO_SIZE);
@@ -2120,6 +2162,7 @@ static void renderShaderPass(const ShaderEntry& sh, int fboPair, float dt, const
 		forceBlend, camFwd, camRight, camUp, haze, advanced)) {
 		// drawn
 	} else {
+		hearMusic(sh);
 		if (sh.shapes.program) {
 			useShapes(sh, fboPair, 0, sh.shapeLayers);
 			glfn.glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
@@ -2642,10 +2685,11 @@ static void renderMarmaladeSkies(char* camera) {
 		}
 	}
 
-	gAudio.updateSnapshot(dt, gGain, gSpeed, gSnap);
-
 	if (gCurrentShader < 0 || gCurrentShader >= (int)gShaders.size())
 		gCurrentShader = 0;
+	const bool crossfading = (gFadeT < 1.0f && gPrevShader >= 0 && gPrevShader < (int)gShaders.size());
+	listen(gShaders[gCurrentShader].music || (crossfading && gShaders[gPrevShader].music));
+	if (gListening) gMusicDt += dt;
 
 	// Explicitly save all OpenGL state we touch or depend on (avoids AMD driver quirks
 	// with glPushAttrib(GL_ALL_ATTRIB_BITS) + FBOs/shaders).
@@ -2683,7 +2727,6 @@ static void renderMarmaladeSkies(char* camera) {
 	GLint prevActiveTex = GL_TEXTURE0;
 	glGetIntegerv(GL_ACTIVE_TEXTURE, &prevActiveTex);
 
-	bool crossfading = (gFadeT < 1.0f && gPrevShader >= 0 && gPrevShader < (int)gShaders.size());
 	bool activeToy = !gShaders[gCurrentShader].passes.empty();
 	bool prevToy = crossfading && !gShaders[gPrevShader].passes.empty();
 	const int units = activeToy || prevToy ? 4 : 2;
@@ -2728,19 +2771,11 @@ static void renderMarmaladeSkies(char* camera) {
 		glfn.glActiveTexture(GL_TEXTURE0);
 	}
 
-	// Tightly packed uploads: the audio texture here and its copy for a cached view redraw.
+	// Tightly packed uploads: the audio texture, its copy for a cached view redraw and multipass pictures.
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 	glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
 	glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-
-	// Upload audio texture on unit 0 at most ~125 Hz (FFT itself updates at ~93 Hz)
-	if (gLastAudioUploadTime < 0.0 || (gWallClockSec - gLastAudioUploadTime) >= 0.008) {
-		glfn.glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, gAudioTex);
-		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 512, 2, GL_LUMINANCE, GL_UNSIGNED_BYTE, gSnap.tex);
-		gLastAudioUploadTime = gWallClockSec;
-	}
 
 	if (!activeToy) releaseToyTargets(gActivePair, true);
 	if (!prevToy) releaseToyTargets(gPrevPair, true);
@@ -2818,6 +2853,8 @@ static void renderMarmaladeSkies(char* camera) {
 // Sky::render, Planet::PlanetRenderImage::render, and Planet::LensFlare::render vtable hooks.
 
 static void* gOrigSkyRender = NULL;
+static float gNoSkyDetail = 1.0f;
+static float* gStockSkyDetail = &gNoSkyDetail; // the game's pref::skyDetail, once setup() has found it
 static void* gOrigPlanetRender = NULL;
 static void* gOrigLensFlareRender = NULL;
 
@@ -2887,7 +2924,14 @@ static void followMapSky(void* sky) {
 }
 
 static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
+	// Ours is about to paint over the stock sky. At a sky detail of 0.33 or less the game clears the screen instead of
+	// drawing that (0x004d8652), as it does on maps without one, and sets the same fog colour either way.
+	const float detail = *gStockSkyDetail;
+	if (gCovered && gEnabled && !gMapStock && gBlendMode == 0 && gAlpha >= 0.999f && gFadeT >= 1.0f)
+		*gStockSkyDetail = 0.0f;
+	gCovered = false;
 	((SkyRenderFn)gOrigSkyRender)(self, rc);
+	*gStockSkyDetail = detail;
 
 	if (!rc) return;
 	char* camera = *((char**)rc + 1);
@@ -2910,7 +2954,7 @@ static void __fastcall hookSkyRender(void* self, void* /*edx*/, void* rc) {
 		}
 	}
 	if (gFollowMap) followMapSky(self);
-	if (gMapStock) { syncPlanetLighting(self, false); return; } // the map's own sky, untouched
+	if (gMapStock) { listen(false); syncPlanetLighting(self, false); return; } // the map's own sky, untouched
 	float haze[3];
 	if (activeHazeColor(haze)) setSurfaceHazeColor(surface, haze);
 	syncPlanetLighting(self, true);
@@ -2945,11 +2989,7 @@ static void setConsoleVarSafe(const char* name, const char* value) {
 static void setEnabledState(bool enable) {
 	gEnabled = enable;
 	setConsoleVarSafe("MarmaladeSkies::Enabled", gEnabled ? "True" : "False");
-	if (gEnabled) {
-		if (gGlReady) gAudio.start(gExcludeGameAudio);
-	} else {
-		gAudio.stop();
-	}
+	if (!gEnabled) listen(false); // renderMarmaladeSkies starts it again when a sky wants it
 }
 
 static const char* __cdecl cmdEnable(void*, int, int, const char**) {
@@ -3683,10 +3723,7 @@ static void loadAllPrefs(bool announce) {
 	bool fromIni = loadPrefsFromFile(path);
 	setConsoleVarSafe("MarmaladeSkies::Enabled", gEnabled ? "True" : "False");
 	gAudio.setExcludeGameAudio(gExcludeGameAudio);
-	if (gGlReady) {
-		if (gEnabled) gAudio.start(gExcludeGameAudio);
-		else gAudio.stop();
-	}
+	if (!gEnabled) listen(false);
 	if (!gShaders.empty()) {
 		int idx = gDesiredShaderName.empty() ? 0 : findShaderIndex(gDesiredShaderName.c_str());
 		if (idx >= 0 && idx != gCurrentShader) switchToShader(idx);
@@ -3724,7 +3761,6 @@ static const char* __cdecl cmdResetPrefs(void*, int, int, const char**) {
 	resetPrefsToDefaults();
 	setConsoleVarSafe("MarmaladeSkies::Enabled", gEnabled ? "True" : "False");
 	gAudio.setExcludeGameAudio(gExcludeGameAudio);
-	if (gGlReady) gAudio.start(gExcludeGameAudio);
 	if (!gShaders.empty() && gCurrentShader != 0) switchToShader(0);
 	print("MarmaladeSkies: reset to defaults. Run Save() to persist.");
 	return "True";
@@ -3734,8 +3770,8 @@ static const char* __cdecl cmdInfo(void*, int, int, const char**) {
 	const char* ver = gGlVersionStr.empty() ? "not yet rendered" : gGlVersionStr.c_str();
 	print("MarmaladeSkies %s | GL: %s", VERSION, ver);
 	if (!gGlRendererStr.empty()) print("  Renderer: %s", gGlRendererStr.c_str());
-	char audioStatus[128];
-	gAudio.statusText(audioStatus, sizeof(audioStatus));
+	char audioStatus[128] = "off, this sky does not use the music";
+	if (gListening || !gEnabled || !gGlReady) gAudio.statusText(audioStatus, sizeof(audioStatus));
 	print("  Audio: %s", audioStatus);
 	char stats[160];
 	snprintf(stats, sizeof(stats), "bass=%.2f mid=%.2f treble=%.2f beat=%.2f | FBO=%s | fade=%.1fs horizon=%.2f",
@@ -3908,6 +3944,10 @@ static void setup() {
 	}
 	if (result == HookProtectionError)
 		print("MarmaladeSkies: could not restore Sky::render page protection.");
+
+	// Sky::render's own comparison with pref::skyDetail: fcomp dword ptr [its address].
+	const BYTE* const compare = (const BYTE*)0x004d8658;
+	if (compare[0] == 0xd8 && compare[1] == 0x1d) memcpy(&gStockSkyDetail, compare + 2, sizeof(gStockSkyDetail));
 
 	if (hasExpectedPlanetRender())
 		installHook(PLANET_RENDER_SLOT, (void*)hookPlanetRender, gOrigPlanetRender);

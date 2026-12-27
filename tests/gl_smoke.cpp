@@ -849,6 +849,86 @@ static void checkShapeMap(char* camera) {
 	printf("Shape maps match the skies' own functions.\n");
 }
 
+// The stock sky as the game draws it: a textured dome above a sky detail of 0.33, else a cleared screen.
+static int gDomes = 0;
+static void __fastcall stockSky(void*, void*, void*) { if (*gStockSkyDetail > 0.33f) ++gDomes; }
+
+// No work that nobody sees or hears: the stock sky under one of ours that fills the screen, and the music without a sky
+// that uses it or between that sky's redraws.
+static void checkNothingWasted(char* camera) {
+	static char sky[0x200], surface[0x100];
+	static void* table[0x144 / 4 + 1];
+	void** const vtable = table;
+	table[0x144 / 4] = SET_DEPTH_MODE;
+	memcpy(surface, &vtable, sizeof(vtable));
+	void* rc[2] = { surface, camera };
+	float detail = 1.0f;
+	float* const detailWas = gStockSkyDetail;
+	gStockSkyDetail = &detail;
+	gOrigSkyRender = (void*)stockSky;
+	resetPrefsToDefaults();
+	gMapHazeOnly = true; // writing a sky's own fog colour back would call the game
+	gFadeSec = 0.0f;
+	gGain = 0.0f; // whatever this PC is playing
+	gCovered = false;
+	auto domes = [&](int frames) {
+		gDomes = 0;
+		for (int i = 0; i < frames; ++i) {
+			QueryPerformanceCounter(&gLastTime);
+			gLastTime.QuadPart -= gFreq.QuadPart / 250;
+			hookSkyRender(sky + 0xa0, NULL, rc);
+			require(detail == 1.0f, "the player's sky detail was not put back");
+		}
+		return gDomes;
+	};
+	const int cloud = findShaderIndex("stock_greysky"), storm = findShaderIndex("05_electric_storm");
+	require(cloud >= 0 && storm >= 0, "could not find the skies to waste nothing on");
+	switchToShader(cloud);
+	require(domes(1) == 1 && domes(20) == 0, "the stock sky is drawn only until ours covers it");
+	require(!gListening && gMusicDt == 0.0, "a sky without music listens to it");
+	gAlpha = 0.5f;
+	require(domes(3) == 3, "the stock sky is missing behind a see-through one");
+	gAlpha = 1.0f;
+	gBlendMode = 1;
+	require(domes(3) == 3, "the stock sky is missing behind an added one");
+	gBlendMode = 0;
+	gSkyRate = 0;
+	domes(1);
+	require(domes(3) == 3, "the stock sky is missing behind one drawn straight to the screen, which may leave gaps");
+	gSkyRate = 60;
+	domes(1);
+	gMapStock = true;
+	require(domes(3) == 3, "the map's own sky is missing");
+	gMapStock = false;
+	domes(1);
+	setEnabledState(false);
+	require(domes(3) == 3, "the stock sky is missing once disabled");
+	setEnabledState(true);
+
+	switchToShader(storm);
+	domes(10);
+	require(gListening, "a music sky does not listen");
+	const SkyView& view = gSkyView[gActivePair];
+	const double from = view.elapsed;
+	const float clock = view.snap.bassTime;
+	int heard = 0;
+	for (int i = 0; i < 125; ++i) {
+		domes(1);
+		heard += gMusicDt == 0.0;
+	}
+	const double ran = view.elapsed - from;
+	require(ran > 0.4 && fabs(view.snap.bassTime - clock - 0.28 * ran) < 1e-3, "the music's clock loses time between redraws");
+	require(heard > 20 && heard < 40, "the music is not worked out once a redraw");
+	switchToShader(cloud);
+	domes(1);
+	require(!gListening, "a sky without music goes on listening");
+	requireNoGlError("nothing wasted");
+	gStockSkyDetail = detailWas;
+	gOrigSkyRender = NULL;
+	resetPrefsToDefaults();
+	printf("No stock sky under ours, and the music worked out on %d of 125 frames.\n", heard);
+}
+
 // The live horizon colour: follows a change smoothly, never measures its own fog, hides a beat, respects SetHaze and
 // carries on through a crossfade.
 static void checkLiveHaze(char* camera) {
@@ -1460,6 +1540,7 @@ int main(int argc, char** argv) {
 		gLightStrengthApplied = 0.0f; gLastLightValid = false; gLastLightRawWeight = 0.0f;
 		resetPrefsToDefaults();
 	}
+	checkNothingWasted(camera);
 
 	printf("GL smoke passed on %s (%s), all 30 shaders.\n", gGlRendererStr.c_str(), gGlVersionStr.c_str());
 	wglMakeCurrent(NULL, NULL);
